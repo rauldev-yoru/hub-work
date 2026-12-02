@@ -52,10 +52,22 @@ fn to_output(o: std::process::Output) -> Output {
     }
 }
 
-pub struct LocalExec;
+#[derive(Default)]
+pub struct LocalExec {
+    pub prelude: Vec<String>,
+}
+
+fn with_prelude(prelude: &[String], script: &str) -> String {
+    let mut full = prelude.join("\n");
+    full.push('\n');
+    full.push_str(script);
+    full
+}
 
 impl Exec for LocalExec {
     fn sh(&self, script: &str) -> Result<Output, ExecError> {
+        let script = with_prelude(&self.prelude, script);
+        let script = script.as_str();
         Ok(to_output(
             Command::new("bash").arg("-c").arg(script).output()?,
         ))
@@ -72,9 +84,7 @@ pub struct SshExec {
 
 impl Exec for SshExec {
     fn sh(&self, script: &str) -> Result<Output, ExecError> {
-        let mut full = self.prelude.join("\n");
-        full.push('\n');
-        full.push_str(script);
+        let full = with_prelude(&self.prelude, script);
         let o = Command::new("ssh")
             .args([
                 "-o",
@@ -107,7 +117,7 @@ mod tests {
 
     #[test]
     fn quoting_roundtrip() {
-        let o = LocalExec
+        let o = LocalExec::default()
             .sh(&format!("printf %s {}", q("it's a \"x\" $HOME")))
             .unwrap();
         assert_eq!(o.stdout, "it's a \"x\" $HOME");
@@ -115,13 +125,15 @@ mod tests {
 
     #[test]
     fn tilde_expands() {
-        let o = LocalExec.sh(&format!("printf %s {}", qp("~/a b"))).unwrap();
+        let o = LocalExec::default()
+            .sh(&format!("printf %s {}", qp("~/a b")))
+            .unwrap();
         assert_eq!(o.stdout, format!("{}/a b", std::env::var("HOME").unwrap()));
     }
 
     #[test]
     fn local_exit_code() {
-        assert_eq!(LocalExec.sh("exit 3").unwrap().code, 3);
+        assert_eq!(LocalExec::default().sh("exit 3").unwrap().code, 3);
     }
 
     #[test]

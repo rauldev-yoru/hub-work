@@ -14,6 +14,9 @@ pub struct Config {
     /// shell lines prepended to every remote WSL script (PATH for nvm, etc.)
     #[serde(default)]
     pub wsl_prelude: Vec<String>,
+    /// shell lines prepended to every local (server) script
+    #[serde(default)]
+    pub server_prelude: Vec<String>,
     #[serde(default)]
     pub projects: BTreeMap<String, ProjectCfg>,
 }

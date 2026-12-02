@@ -61,7 +61,9 @@ impl Hub {
 
     pub fn exec(&self, side: Side) -> Box<dyn Exec> {
         match side {
-            Side::Server => Box::new(LocalExec),
+            Side::Server => Box::new(LocalExec {
+                prelude: self.cfg.server_prelude.clone(),
+            }),
             Side::Wsl => Box::new(SshExec {
                 host: self.cfg.wsl_host.clone(),
                 prelude: self.cfg.wsl_prelude.clone(),
@@ -200,8 +202,12 @@ impl Hub {
         })?;
         let mut warnings = vec![];
         if sc.node_modules == NodeModules::Hardlink {
+            // Hardlinks are only valid when the branch locks the same deps as the
+            // main checkout; otherwise install from the branch's own lockfile.
             let s = format!(
-                "if [ -d {r}/node_modules ]; then cp -al {r}/node_modules {p}/node_modules; else echo 'no node_modules in repo'; exit 3; fi",
+                "if [ ! -e {p}/package-lock.json ] || cmp -s {r}/package-lock.json {p}/package-lock.json; then \
+                   if [ -d {r}/node_modules ]; then cp -al {r}/node_modules {p}/node_modules; else echo 'no node_modules in repo' >&2; exit 3; fi; \
+                 else cd {p} && npm ci --no-audit --no-fund >/dev/null; fi",
                 r = qp(&sc.repo_path),
                 p = qp(&path)
             );
@@ -357,7 +363,7 @@ mod tests {
     }
 
     fn sh(dir: &Path, s: &str) {
-        let o = LocalExec
+        let o = LocalExec::default()
             .sh(&format!("cd {} && {}", q(dir.to_str().unwrap()), s))
             .unwrap();
         assert!(o.ok(), "{s}: {}", o.stderr);

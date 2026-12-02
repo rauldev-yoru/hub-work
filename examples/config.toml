@@ -1,6 +1,8 @@
 wsl_host = "wsl-pc"
 wsl_prelude = ['export PATH="$HOME/.nvm/versions/node/v24.22.3/bin:/home/linuxbrew/.linuxbrew/bin:$PATH"']
 
+server_prelude = ['export PATH="$HOME/.nvm/versions/node/v24.22.3/bin:$PATH" NPM_CONFIG_USERCONFIG="$HOME/.config/hub-work/npmrc" HUSKY=0']
+
 [projects.yape]
 max_worktrees = 5
 
@@ -10,4 +12,9 @@ worktree_root = "~/Yape/wt"
 port_base = 3100
 node_modules = "hardlink"
 
-# side=server (read-only clone) se habilita en la T7
+# read-only clone: push URL DISABLED + pre-commit hook exit 1
+[projects.yape.server]
+repo_path = "~/work-hub/clones/app-yape-empresas-web"
+worktree_root = "~/work-hub/wt/yape"
+port_base = 3200
+node_modules = "hardlink"

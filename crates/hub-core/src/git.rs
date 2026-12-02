@@ -167,7 +167,7 @@ mod tests {
     }
 
     fn sh(dir: &std::path::Path, s: &str) {
-        let o = LocalExec
+        let o = LocalExec::default()
             .sh(&format!("cd {} && {}", q(dir.to_str().unwrap()), s))
             .unwrap();
         assert!(o.ok(), "{s}: {}", o.stderr);
@@ -183,19 +183,23 @@ mod tests {
         let wt = t.path().join("wt-x");
         let w = wt.to_str().unwrap();
 
-        add(&LocalExec, r, w, "rh/feat/x").unwrap();
-        assert!(add(&LocalExec, r, &format!("{w}2"), "nope").is_err());
-        let l = list(&LocalExec, r).unwrap();
+        add(&LocalExec::default(), r, w, "rh/feat/x").unwrap();
+        assert!(add(&LocalExec::default(), r, &format!("{w}2"), "nope").is_err());
+        let l = list(&LocalExec::default(), r).unwrap();
         assert_eq!(l.len(), 2);
         assert_eq!(l[1].branch.as_deref(), Some("rh/feat/x"));
 
         sh(&wt, "touch new.txt");
-        let st = status_many(&LocalExec, &[w.to_string(), "/definitely/missing".into()]).unwrap();
+        let st = status_many(
+            &LocalExec::default(),
+            &[w.to_string(), "/definitely/missing".into()],
+        )
+        .unwrap();
         assert!(st[0].dirty && !st[0].missing);
         assert_eq!(st[0].unpushed, 1); // no remotes: the init commit counts
         assert!(st[1].missing);
 
-        remove(&LocalExec, r, w).unwrap();
-        assert_eq!(list(&LocalExec, r).unwrap().len(), 1);
+        remove(&LocalExec::default(), r, w).unwrap();
+        assert_eq!(list(&LocalExec::default(), r).unwrap().len(), 1);
     }
 }

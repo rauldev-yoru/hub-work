@@ -23,6 +23,23 @@ Web (F3)      Plugin Hermes (F2)
 
 Todos aceptan `--json`. Config: `~/.config/hub-work/config.toml` (ejemplo en `examples/config.toml`).
 
+## API `hub-server` (Fase 2)
+
+Unit systemd de usuario (`deploy/hub-server.service`), escucha en `127.0.0.1:8795`.
+
+| Método | Ruta | |
+|---|---|---|
+| GET | `/api/health`, `/api/projects`, `/api/active` | |
+| GET / POST | `/api/projects/{p}/worktrees` | listar / crear `{branch, side, origin}` |
+| POST | `/api/projects/{p}/sync`, `/use`, `/adopt` | `{sel}` en use/adopt |
+| DELETE | `/api/projects/{p}/worktrees/{sel}?force=&discard=` | dry run sin `force` |
+
+## Plugin de Hermes (`hermes-plugin/hub-work`)
+
+- Hook `pre_llm_call`: inyecta el worktree activo en cada turno (lee `active.json`, sin red).
+- Tools `hw_status`, `hw_use`, `hw_new`, `hw_sync`, `hw_rm` (el agente no tiene `discard`).
+- Instalación: `ln -s $PWD/hermes-plugin/hub-work ~/.hermes/plugins/hub-work && hermes plugins enable hub-work` y reiniciar el gateway.
+
 ## Desarrollo
 
 ```

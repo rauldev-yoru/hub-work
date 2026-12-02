@@ -1,0 +1,12 @@
+[Unit]
+Description=hub-work API (worktrees server + WSL)
+After=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/hub-server
+Environment=HUB_WORK_ADDR=127.0.0.1:8795
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

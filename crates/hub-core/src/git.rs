@@ -37,12 +37,17 @@ pub fn parse_worktree_list(s: &str) -> Vec<WtInfo> {
 fn run(ex: &dyn Exec, script: &str) -> Result<String> {
     let o = ex.sh(script)?;
     if !o.ok() {
+        let first = script
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && *l != "set -e")
+            .unwrap_or("");
         bail!(
-            "[{}] `{}` failed ({}): {}",
+            "[{}] git failed ({}): {} — {}",
             ex.host(),
-            script,
             o.code,
-            o.stderr.trim()
+            o.stderr.trim(),
+            first
         );
     }
     Ok(o.stdout)

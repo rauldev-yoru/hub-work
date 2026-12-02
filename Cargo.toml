@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/hub-core", "crates/hub-cli"]
+members = ["crates/hub-core", "crates/hub-cli", "crates/hub-server"]
 
 [workspace.package]
 version = "0.1.0"
@@ -16,3 +16,5 @@ toml = "0.8"
 rusqlite = { version = "0.32", features = ["bundled"] }
 clap = { version = "4", features = ["derive"] }
 tempfile = "3"
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }

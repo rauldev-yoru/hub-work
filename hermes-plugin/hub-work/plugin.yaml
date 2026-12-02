@@ -1,0 +1,15 @@
+name: hub-work
+version: 0.1.0
+manifest_version: 1
+description: "hub-work: inject the active worktree into every turn and expose hw_* tools over the hub API."
+author: Yoru
+license: MIT OR Apache-2.0
+provides_tools:
+  - hw_status
+  - hw_use
+  - hw_new
+  - hw_sync
+  - hw_rm
+provides_hooks:
+  - pre_llm_call
+requires_env: []

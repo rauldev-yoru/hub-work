@@ -1,0 +1,113 @@
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::str::FromStr;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Server,
+    Wsl,
+}
+
+impl Side {
+    pub const ALL: [Side; 2] = [Side::Server, Side::Wsl];
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Side::Server => "server",
+            Side::Wsl => "wsl",
+        }
+    }
+}
+
+impl fmt::Display for Side {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for Side {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "server" => Ok(Side::Server),
+            "wsl" => Ok(Side::Wsl),
+            o => Err(format!("unknown side '{o}' (server|wsl)")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Origin {
+    Raul,
+    Agent,
+    Cron,
+    Adopted,
+}
+
+impl Origin {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Origin::Raul => "raul",
+            Origin::Agent => "agent",
+            Origin::Cron => "cron",
+            Origin::Adopted => "adopted",
+        }
+    }
+}
+
+impl FromStr for Origin {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "raul" => Ok(Origin::Raul),
+            "agent" => Ok(Origin::Agent),
+            "cron" => Ok(Origin::Cron),
+            "adopted" => Ok(Origin::Adopted),
+            o => Err(format!("unknown origin '{o}'")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Worktree {
+    pub id: i64,
+    pub project: String,
+    pub side: Side,
+    pub branch: Option<String>,
+    pub path: String,
+    pub origin: Origin,
+    pub port: Option<u16>,
+    pub managed: bool,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Health {
+    Clean,
+    Dirty,
+    Missing,
+    Offline,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct WorktreeView {
+    #[serde(flatten)]
+    pub wt: Worktree,
+    pub health: Health,
+    pub head: Option<String>,
+    pub unpushed: Option<u32>,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ActiveContext {
+    pub project: String,
+    pub worktree_id: i64,
+    pub side: Side,
+    pub branch: Option<String>,
+    pub path: String,
+    pub port: Option<u16>,
+    pub host: String,
+}

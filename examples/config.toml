@@ -1,0 +1,13 @@
+wsl_host = "wsl-pc"
+wsl_prelude = ['export PATH="$HOME/.nvm/versions/node/v24.22.3/bin:/home/linuxbrew/.linuxbrew/bin:$PATH"']
+
+[projects.yape]
+max_worktrees = 5
+
+[projects.yape.wsl]
+repo_path = "~/Yape/app-yape-empresas-web"
+worktree_root = "~/Yape/wt"
+port_base = 3100
+node_modules = "hardlink"
+
+# side=server (read-only clone) se habilita en la T7

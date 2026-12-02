@@ -1,0 +1,16 @@
+[package]
+name = "hub-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "hw"
+path = "src/main.rs"
+
+[dependencies]
+hub-core = { path = "../hub-core" }
+anyhow.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+clap.workspace = true

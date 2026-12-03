@@ -30,6 +30,9 @@ pub struct TabMap {
 /// `GET /api/zellij/status`
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct Status {
+    /// hub's active project
+    #[serde(default)]
+    pub project: Option<String>,
     pub active: Option<i64>,
     pub heavy_running: usize,
     pub max_heavy_jobs: usize,
@@ -238,20 +241,43 @@ impl Core {
     }
 }
 
-/// One status line (ANSI colors), clipped to `cols` characters.
+/// Direct Alt shortcuts of the `hwz` config, shown on the right of the bar
+/// (long form when it fits, else short).
+pub const HINTS: &str =
+    "Alt+t tab · Alt+1..9 ir · Alt+w cerrar · Alt+n panel · Alt+flechas foco · Alt+p hub";
+pub const HINTS_SHORT: &str = "Alt: t tab · 1-9 · w cerrar · n panel · ←→ foco · p hub";
+
+/// One status line (ANSI colors), clipped to `cols` characters: hub state on
+/// the left, shortcut hints on the right (dropped first when space runs out).
 pub fn render_line(c: &Core, cols: usize) -> String {
     const DIM: &str = "\u{1b}[2m";
     const RST: &str = "\u{1b}[0m";
+    let (left, used) = render_state(c, cols);
+    let free = cols.saturating_sub(used);
+    let hint = [HINTS, HINTS_SHORT]
+        .into_iter()
+        .find(|h| h.chars().count() + 3 <= free);
+    match hint {
+        Some(h) => format!("{left}{DIM} │ {h}{RST}"),
+        None => left,
+    }
+}
+
+fn render_state(c: &Core, cols: usize) -> (String, usize) {
+    const DIM: &str = "\u{1b}[2m";
+    const RST: &str = "\u{1b}[0m";
     let Some(st) = c.status.as_ref() else {
-        let msg = if c.offline() { "hub offline" } else { "hub…" };
-        return format!("{DIM}{}{RST}", clip(msg, cols));
+        let msg = clip(if c.offline() { "hub offline" } else { "hub…" }, cols);
+        return (format!("{DIM}{msg}{RST}"), msg.chars().count());
     };
     if c.offline() {
-        return format!("{DIM}{}{RST}", clip("hub offline", cols));
+        let msg = clip("hub offline", cols);
+        return (format!("{DIM}{msg}{RST}"), msg.chars().count());
     }
     let mut parts: Vec<(String, &str)> = vec![];
     match c.shown() {
         Some(t) => {
+            parts.push((t.project.clone(), "\u{1b}[35m"));
             let mark = if Some(t.worktree_id) == st.active {
                 "● "
             } else {
@@ -282,7 +308,10 @@ pub fn render_line(c: &Core, cols: usize) -> String {
             parts.push((v.to_string(), col));
         }
         None => {
-            parts.push(("sin worktree".into(), DIM));
+            if let Some(p) = &st.project {
+                parts.push((p.clone(), "\u{1b}[35m"));
+            }
+            parts.push(("terminal · Alt+p abre un worktree".into(), DIM));
             parts.push((
                 format!("heavy {}/{}", st.heavy_running, st.max_heavy_jobs),
                 "",
@@ -296,13 +325,15 @@ pub fn render_line(c: &Core, cols: usize) -> String {
         let piece = format!("{sep}{txt}");
         let n = piece.chars().count();
         if used + n > cols {
-            out.push_str(&clip(&piece, cols - used));
+            let c = clip(&piece, cols - used);
+            used += c.chars().count();
+            out.push_str(&c);
             break;
         }
         used += n;
         out.push_str(&format!("{col}{piece}{RST}"));
     }
-    out
+    (out, used)
 }
 
 fn clip(s: &str, n: usize) -> String {
@@ -315,6 +346,7 @@ mod tests {
 
     fn st(active: Option<i64>) -> Status {
         Status {
+            project: Some("p".into()),
             active,
             heavy_running: 1,
             max_heavy_jobs: 2,
@@ -493,10 +525,33 @@ mod tests {
     fn render_shows_branch_side_heavy_validation() {
         let c = leader();
         let l = render_line(&c, 200);
-        for s in ["● a", "server", "heavy 1/2", "✓ ok"] {
+        for s in ["p", "● a", "server", "heavy 1/2", "✓ ok", "Alt+p hub"] {
             assert!(l.contains(s), "{l}");
         }
         let short = render_line(&c, 10);
         assert!(short.chars().filter(|c| !c.is_control()).count() <= 30);
+        assert!(!short.contains("Alt"), "hints dropped when tight");
+        let mid = render_line(&c, 100);
+        assert!(
+            mid.contains("Alt: t tab"),
+            "short hints at mid width: {mid}"
+        );
+    }
+
+    #[test]
+    fn plain_tab_without_worktrees_shows_project_and_hint() {
+        let mut c = Core::default();
+        c.on_my_tab(Some(0));
+        c.on_tabs(&[(0, "terminal".into(), true)]);
+        c.on_tick(0.0);
+        let mut s = st(None);
+        s.tabs.clear();
+        assert!(c.on_status(Some(s)).is_empty());
+        assert!(c.on_tick(3.0).is_empty(), "plain tab never posts");
+        let l = render_line(&c, 200);
+        assert!(
+            l.contains("p") && l.contains("Alt+p abre un worktree") && l.contains("Alt+t tab"),
+            "{l}"
+        );
     }
 }

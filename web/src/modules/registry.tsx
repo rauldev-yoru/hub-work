@@ -1,0 +1,53 @@
+import { lazy, type ComponentType, type LazyExoticComponent } from "react";
+import { Activity, Bot, FolderGit2, Gauge, Library, type LucideIcon } from "lucide-react";
+import { WorkStatus, SystemStatus, ServicesStatus } from "./tileStatus";
+
+/**
+ * Module registry: adding a module = one entry here (+ its folder under src/modules/).
+ * `component` omitted → the tile renders as "Próximamente" and gets no route/nav item.
+ * `status` is an optional live badge for the home tile.
+ */
+export interface ModuleDef {
+  id: string;
+  title: string;
+  subtitle: string;
+  icon: LucideIcon;
+  /** Tile glow + icon tint (any CSS color). */
+  hue: string;
+  component?: LazyExoticComponent<ComponentType>;
+  status?: ComponentType;
+}
+
+export const MODULES: ModuleDef[] = [
+  {
+    id: "work",
+    title: "Work",
+    subtitle: "Worktrees, dev servers y contexto activo",
+    icon: FolderGit2,
+    hue: "#a78bfa",
+    component: lazy(() => import("./work/WorkModule")),
+    status: WorkStatus,
+  },
+  {
+    id: "sistema",
+    title: "Sistema",
+    subtitle: "CPU, RAM, GPU y discos del server",
+    icon: Gauge,
+    hue: "#60a5fa",
+    component: lazy(() => import("./system/SystemModule")),
+    status: SystemStatus,
+  },
+  {
+    id: "servicios",
+    title: "Servicios",
+    subtitle: "Apps del tailnet y contenedores",
+    icon: Activity,
+    hue: "#34d399",
+    component: lazy(() => import("./system/ServicesModule")),
+    status: ServicesStatus,
+  },
+  { id: "agentes", title: "Agentes", subtitle: "Pendientes y tareas de Yoru", icon: Bot, hue: "#f472b6" },
+  { id: "media", title: "Media", subtitle: "Biblioteca y descargas", icon: Library, hue: "#fbbf24" },
+];
+
+export const LIVE = MODULES.filter((m) => m.component);

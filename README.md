@@ -51,7 +51,15 @@ Licencia: MIT OR Apache-2.0.
 
 ## Web (Fase 3)
 
-`web/` (React + Vite + Tailwind, dark). `hub-server` sirve el build desde `~/.local/share/hub-work/web` (`HUB_WORK_WEB`); en el homelab se expone con `tailscale serve --bg --https=8796 http://127.0.0.1:8795`.
+`web/` (React + Vite + Tailwind v4, dark/violeta, pensada para tablet y PC). `hub-server` sirve el build desde `~/.local/share/hub-work/web` (`HUB_WORK_WEB`); en el homelab se expone con `tailscale serve --bg --https=8796 http://127.0.0.1:8795`.
+
+Es un **shell de homelab**: pantalla de inicio (lanzador de tiles) + módulos. Hash router propio (`src/lib/router.tsx`), riel lateral en ≥ md y barra inferior en pantallas angostas, kit de componentes en `src/ui/` (Button, Badge, Card, Tile, Sheet, Toast; estilo shadcn, objetivos táctiles ≥ 44 px).
+
+- Añadir un módulo = una entrada en `src/modules/registry.tsx` (+ su carpeta en `src/modules/<id>/`). Sin `component` aparece como "Próximamente".
+- **Work** (`modules/work`): el gestor de worktrees (abajo).
+- **Sistema** / **Servicios** (`modules/system`): consumen homelab-hub vía el proxy same-origin de `hub-server`: `/api/homelab/*` → `http://127.0.0.1:8790/api/*` (`HUB_HOMELAB_URL` para cambiarlo; 502 si no responde).
+
+Módulo Work:
 
 - Contexto activo, worktrees por lado (server / WSL), crear desde rama existente, activar, gestionar externos.
 - Dev server: levantar/parar (proceso desacoplado, log en `~/.local/state/hub-work/dev/<id>.log` del lado), logs en vivo, abrir app.

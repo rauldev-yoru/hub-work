@@ -1,20 +1,47 @@
 @import "tailwindcss";
 
 @theme {
-  --color-bg: #09090b;
-  --color-surface: #111114;
-  --color-surface-2: #18181c;
-  --color-line: #27272d;
-  --color-ink: #ececf1;
-  --color-muted: #9b9ba6;
+  --color-bg: #0b0a10;
+  --color-surface: #13121a;
+  --color-surface-2: #1b1a24;
+  --color-surface-3: #262433;
+  --color-line: #2a2836;
+  --color-ink: #eeedf5;
+  --color-muted: #9d9bad;
   --color-accent: #8b5cf6;
+  --color-accent-strong: #7c3aed;
+  --color-accent-soft: #c4b5fd;
   --color-ok: #34d399;
   --color-warn: #fbbf24;
-  --color-bad: #f43f5e;
-  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --color-bad: #fb7185;
+  --color-info: #60a5fa;
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Inter Display", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
 }
 
+html { color-scheme: dark; -webkit-tap-highlight-color: transparent; }
 html, body, #root { min-height: 100%; }
-body { margin: 0; background: var(--color-bg); color: var(--color-ink); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
+body {
+  margin: 0;
+  background:
+    radial-gradient(1200px 600px at 85% -10%, rgba(139, 92, 246, 0.12), transparent 60%),
+    var(--color-bg);
+  background-attachment: fixed;
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-feature-settings: "cv11", "ss01";
+  -webkit-font-smoothing: antialiased;
+}
 ::selection { background: rgba(139, 92, 246, 0.35); }
+:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 2px; }
+button, a, select { touch-action: manipulation; }
+
+@keyframes fade { from { opacity: 0 } }
+@keyframes rise { from { opacity: 0; transform: translateY(12px) } }
+.anim-fade { animation: fade 0.18s ease-out; }
+.anim-rise { animation: rise 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.anim-page { animation: rise 0.25s cubic-bezier(0.2, 0.8, 0.2, 1); }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}

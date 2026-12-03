@@ -10,3 +10,16 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+  zellij-plugin:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates/zellij-hub
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with: { components: clippy, rustfmt, targets: wasm32-wasip1 }
+      - run: cargo fmt --check
+      - run: cargo test --lib
+      - run: cargo clippy --target wasm32-wasip1 --all-targets -- -D warnings
+      - run: cargo build --release --target wasm32-wasip1

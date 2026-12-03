@@ -198,9 +198,20 @@ def _post_tool_call(tool_name: str = "", args=None, result=None, tool_call_id: s
     return None
 
 
+def _tool_signatures() -> str:
+    """Compact `name(arg, opt?)` list so the agent can tool_call hw_* directly
+    (plugin tools are always deferred by Hermes tool_search; no eager pin exists)."""
+    sigs = []
+    for name, _h, _d, props, req in TOOLS:
+        args = [a if a in req else f"{a}?" for a in props]
+        sigs.append(f"{name}({', '.join(args)})")
+    return "; ".join(sigs)
+
+
 def _pre_llm_call(**kwargs):
-    text = active_context_text(read_active())
-    return {"context": text} if text else None
+    parts = [active_context_text(read_active())]
+    parts.append(f"[hub-work] Tools (deferred; call directly with tool_call, no search needed): {_tool_signatures()}")
+    return {"context": "\n".join(p for p in parts if p)}
 
 
 def _out(r: dict) -> str:

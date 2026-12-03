@@ -1,14 +1,15 @@
 //! HTTP API over hub-core. Binds to loopback; expose with `tailscale serve` if needed.
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
 use hub_core::{
+    base::Secret,
     config::Config,
-    hub::{Hub, ValidateJob, ValidateStart},
+    hub::{Hub, PromoteJob, ValidateJob, ValidateStart},
     model::{Origin, Side},
     monitor::{HookEnd, HookStart, ScanResult, SliceUsage},
 };
@@ -365,13 +366,105 @@ async fn changeset_diff(State(h): State<Shared>, Path(id): Path<i64>) -> ApiResu
     })
     .await
 }
+/// Runs a promotion on its own thread (it may `npm ci` on WSL for minutes);
+/// a freed heavy slot lets queued validations start.
+fn spawn_promote(h: Shared, job: PromoteJob) {
+    let id = job.changeset_id;
+    std::thread::spawn(move || {
+        if let Err(e) = job.run() {
+            eprintln!("promote change set {id}: {e:#}");
+        }
+        schedule(&h);
+    });
+}
+
+/// Starts "Promover a WSL" in the background; poll the worktree list
+/// (`changeset.promote_status`) or /api/activity.
 async fn promote(
     State(h): State<Shared>,
     Path((p, sel)): Path<(String, String)>,
     body: Option<Json<PromoteReq>>,
 ) -> ApiResult {
     let at_base = body.map(|b| b.at_base).unwrap_or(false);
-    blocking(h, move |h| h.promote(Some(&p), &sel, at_base)).await
+    let hub = h.clone();
+    let job = tokio::task::spawn_blocking(move || {
+        let h = hub
+            .lock()
+            .map_err(|_| anyhow::anyhow!("hub lock poisoned"))?;
+        h.promote_start(Some(&p), &sel, at_base)
+    })
+    .await??;
+    let id = job.changeset_id;
+    spawn_promote(h, job);
+    Ok(Json(json!({ "changeset_id": id, "status": "running" })))
+}
+
+// ── "Actualizar main" (human-only: web button, not a plugin tool) ───────────
+
+/// Custom header the web sends on human actions: cross-site forms can't set it
+/// and there is no CORS, so a foreign page cannot trigger these endpoints.
+fn require_action(headers: &HeaderMap) -> Result<(), ApiError> {
+    if headers.get("x-hub-action").and_then(|v| v.to_str().ok()) == Some("1") {
+        Ok(())
+    } else {
+        Err(ApiError(anyhow::anyhow!(
+            "acción humana requerida: falta la cabecera X-Hub-Action"
+        )))
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct BaseUpdateReq {
+    /// only when the side's ssh-agent has no identity; never logged or stored
+    #[serde(default)]
+    passphrase: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct BaseQuery {
+    #[serde(default)]
+    bases: String,
+}
+
+async fn base_status(
+    State(h): State<Shared>,
+    Path(p): Path<String>,
+    Query(q): Query<BaseQuery>,
+) -> ApiResult {
+    let bases: Vec<String> = q
+        .bases
+        .split(',')
+        .map(|b| b.trim().to_string())
+        .filter(|b| !b.is_empty())
+        .take(50)
+        .collect();
+    blocking(h, move |h| h.base_status(Some(&p), &bases)).await
+}
+
+async fn base_update(
+    State(h): State<Shared>,
+    Path((p, side)): Path<(String, Side)>,
+    headers: HeaderMap,
+    body: Option<Json<BaseUpdateReq>>,
+) -> ApiResult {
+    require_action(&headers)?;
+    let pp = body
+        .and_then(|Json(b)| b.passphrase)
+        .filter(|s| !s.is_empty())
+        .map(Secret::new);
+    let hub = h.clone();
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let job = {
+            let h = hub
+                .lock()
+                .map_err(|_| anyhow::anyhow!("hub lock poisoned"))?;
+            h.base_job(Some(&p), side)?
+        };
+        // git fetch / ssh-add run without the hub lock
+        Ok(serde_json::to_value(job.run(pp)?)?)
+    })
+    .await??;
+    Ok(Json(v))
 }
 async fn active(State(h): State<Shared>) -> ApiResult {
     blocking(h, |h| h.where_()).await
@@ -406,6 +499,8 @@ pub fn router(hub: Shared) -> Router {
         )
         .route("/api/projects/{p}/worktrees/{sel}/promote", post(promote))
         .route("/api/changesets/{id}/diff", get(changeset_diff))
+        .route("/api/projects/{p}/base", get(base_status))
+        .route("/api/projects/{p}/base/{side}/update", post(base_update))
         .route("/api/activity", get(activity))
         .route("/api/activity/roots", get(activity_roots))
         .route("/api/activity/hook/start", post(hook_start))
@@ -447,6 +542,15 @@ async fn main() -> anyhow::Result<()> {
             .args(["--user", "stop", "hub-val-*.scope"])
             .status();
     }
+    let n = hub.state.interrupt_promotes()?;
+    if n > 0 {
+        eprintln!("marked {n} unfinished promotion(s) as interrupted");
+    }
+    match hub.prune_changesets() {
+        Ok(g) if !g.is_empty() => eprintln!("pruned {} old change set(s)", g.len()),
+        Err(e) => eprintln!("change-set pruning: {e:#}"),
+        _ => {}
+    }
     let shared: Shared = Arc::new(Mutex::new(hub));
     // queued validations survive restarts: start them as slots allow
     {
@@ -481,4 +585,19 @@ async fn main() -> anyhow::Result<()> {
         })
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn human_actions_need_the_custom_header() {
+        let mut h = HeaderMap::new();
+        assert!(require_action(&h).is_err());
+        h.insert("x-hub-action", "0".parse().unwrap());
+        assert!(require_action(&h).is_err());
+        h.insert("x-hub-action", "1".parse().unwrap());
+        assert!(require_action(&h).is_ok());
+    }
 }

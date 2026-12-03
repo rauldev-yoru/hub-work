@@ -41,11 +41,15 @@ def _call(method: str, path: str, body: dict | None = None, headers: dict | None
 
 
 def _project(params: dict) -> str:
+    """Explicit project, else the hub's active project (web switcher / `hw project use` / last use)."""
     p = params.get("project")
     if p:
         return p
+    ap = read_active_project()
+    if ap:
+        return ap
     a = read_active()
-    return a["project"] if a else "yape"
+    return a["project"] if a else "_"  # "_" → the hub answers "unknown project" (no silent default)
 
 
 def read_active() -> dict | None:
@@ -55,18 +59,35 @@ def read_active() -> dict | None:
         return None
 
 
-def active_context_text(a: dict | None) -> str | None:
-    if not a:
+def read_active_project() -> str | None:
+    try:
+        return json.loads((STATE / "active_project.json").read_text()).get("project")
+    except Exception:
         return None
+
+
+def active_context_text(a: dict | None, project: str | None = None) -> str | None:
+    """Context line for the agent. `project` = active project (may have no active worktree)."""
+    if a and project and a.get("project") != project:
+        a = None  # the active worktree belongs to another project: don't point agents at it
+    if not a:
+        if not project:
+            return None
+        return (f"[hub-work] Active project → {project} (no active worktree: ask Raul or use hw_status / "
+                f"hw_use; hw_* tools default to this project).")
     branch = a.get("branch") or "(detached)"
     port = a.get("port") or "-"
     if a["side"] == "wsl":
         how = (f"Files live ONLY in WSL (not Mutagen-synced): read/edit/run via "
                f"`ssh {a['host']} 'cd {a['path']} && …'`. Commits/push happen here (Raul's signing rules apply).")
+    elif a.get("server_clone") == "normal":
+        how = (f"Files are local on this server at {a['path']} (use file tools directly). "
+               f"Normal clone: you may commit and push on the server when the task calls for it "
+               f"(run the project's checks first, e.g. hw_validate).")
     else:
         how = (f"Files are local on this server at {a['path']} (use file tools directly). "
                f"Read-only clone: commits/push are blocked; validation only (tsc/tests/build).")
-    return (f"[hub-work] Active worktree → project {a['project']}, branch {branch}, side {a['side']}, "
+    return (f"[hub-work] Active project {a['project']} · worktree → branch {branch}, side {a['side']}, "
             f"path {a['path']}, dev port {port} (#{a['worktree_id']}). When Raul asks for a change "
             f"without naming a branch, it applies to this worktree. {how}")
 
@@ -209,7 +230,7 @@ def _tool_signatures() -> str:
 
 
 def _pre_llm_call(**kwargs):
-    parts = [active_context_text(read_active())]
+    parts = [active_context_text(read_active(), read_active_project())]
     parts.append(f"[hub-work] Tools (deferred; call directly with tool_call, no search needed): {_tool_signatures()}")
     return {"context": "\n".join(p for p in parts if p)}
 
@@ -220,7 +241,8 @@ def _out(r: dict) -> str:
 
 def _status(params, **_):
     p = _project(params)
-    return _out({"active": read_active(), **_call("GET", f"/api/projects/{p}/worktrees")})
+    return _out({"active": read_active(), "active_project": read_active_project(),
+                 **_call("GET", f"/api/projects/{p}/worktrees")})
 
 
 def _use(params, **_):
@@ -302,7 +324,7 @@ TOOLS = [
      {"project": _PROJECT}, []),
     ("hw_use", _use, "Make a worktree the active context (by id or branch). Do it when Raul says he's switching to / working on a branch.",
      {"sel": {"type": "string", "description": "Worktree id or branch name."}, "project": _PROJECT}, ["sel"]),
-    ("hw_new", _new, "Create a managed worktree for an EXISTING branch (local or origin/<branch>; never fetches). side=server for validation (read-only clone), side=wsl for work that will be committed. Respects the per-project cap.",
+    ("hw_new", _new, "Create a managed worktree for an EXISTING branch (local or origin/<branch>; never fetches). side=server: local files (readonly-clone projects like yape: validation only; normal projects: may commit/push), side=wsl: work Raul commits from his PC. Respects the per-project cap.",
      {"branch": {"type": "string"}, "side": {"type": "string", "enum": ["server", "wsl"]},
       "origin": {"type": "string", "enum": ["agent", "raul", "cron"], "description": "Who asked for it (default agent)."},
       "from": {"type": "string", "description": "Create the branch NEW from this ref (e.g. origin/main, after `git fetch` in the server clone) when it doesn't exist yet."},

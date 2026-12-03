@@ -171,6 +171,10 @@ pub struct ActiveContext {
     pub path: String,
     pub port: Option<u16>,
     pub host: String,
+    /// project's server clone policy (readonly | normal); the plugin tells
+    /// agents whether they may commit on the server
+    #[serde(default)]
+    pub server_clone: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

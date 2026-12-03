@@ -394,6 +394,11 @@ impl Hub {
             path: w.path.clone(),
             port: w.port,
             host: self.exec(w.side).host().to_string(),
+            server_clone: self
+                .cfg
+                .projects
+                .get(&w.project)
+                .map(|p| p.server_clone.as_str().to_string()),
         };
         let f = self.state_dir.join("active.json");
         std::fs::write(&f, serde_json::to_string_pretty(&ctx)?)?;

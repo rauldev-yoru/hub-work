@@ -1,0 +1,27 @@
+// ── hub-work (hwz) ─────────────────────────────────────────────────────────
+// Direct Alt shortcuts layered on the built-in "default" preset: no modes
+// needed (the Ctrl modes — Ctrl p/t/n/s/o/h/g — still work as before).
+// Zellij 0.46: "Bindings inside the block are applied on top of the preset"
+// (header of the generated config.kdl / `zellij setup --dump-keybinds default`).
+// Already in the preset and kept: Alt n new pane, Alt+arrows / Alt h j k l move
+// focus (left/right jump to the neighbour tab at the edge), Alt f floating.
+keybinds preset="default" primary="Ctrl" secondary="Alt" {
+    shared_except "locked" {
+        bind "Alt t" { NewTab; }
+        bind "Alt 1" { GoToTab 1; }
+        bind "Alt 2" { GoToTab 2; }
+        bind "Alt 3" { GoToTab 3; }
+        bind "Alt 4" { GoToTab 4; }
+        bind "Alt 5" { GoToTab 5; }
+        bind "Alt 6" { GoToTab 6; }
+        bind "Alt 7" { GoToTab 7; }
+        bind "Alt 8" { GoToTab 8; }
+        bind "Alt 9" { GoToTab 9; }
+        // close the tab after a s/N confirmation (floating prompt)
+        bind "Alt w" { Run "bash" "-lc" "$HOME/.local/bin/hwz-close-tab" { floating true; close_on_exit true; name "cerrar pestaña"; }; }
+        // hub picker: projects → worktrees, Enter opens/focuses its tab
+        // (replaces the preset's Alt p = TogglePaneInGroup; Alt Shift p still marks groups)
+        bind "Alt p" { Run "bash" "-lc" "$HOME/.local/bin/hwz-pick" { floating true; close_on_exit true; name "hub"; }; }
+    }
+}
+// ── end hub-work ────────────────────────────────────────────────────────────

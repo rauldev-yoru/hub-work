@@ -17,6 +17,9 @@ changesets_max_days = 30
 
 [projects.yape]
 max_worktrees = 10
+# readonly (default): the server clone can't commit/push — push URL DISABLED + failing pre-commit
+# reached through an ABSOLUTE core.hooksPath (`hw project guard yape --fix`). normal: personal repos.
+server_clone = "readonly"
 
 [projects.yape.wsl]
 repo_path = "~/Yape/app-yape-empresas-web"
@@ -34,6 +37,12 @@ contain_external = false
 agent_socket = "/run/user/1000/ssh-agent.socket"
 
 # read-only clone: push URL DISABLED + pre-commit hook exit 1
+# per side: gitignored env files copied from the main checkout, and post_create hooks
+# ({repo} {path} {port}). Husky's generated .husky/_ is gitignored, so new worktrees
+# skip every git hook silently unless it is copied:
+# env_files = [".env"]
+# post_create = ['if [ -d {repo}/.husky/_ ]; then mkdir -p .husky && cp -a {repo}/.husky/_ .husky/; fi']
+
 [projects.yape.server]
 repo_path = "~/work-hub/clones/app-yape-empresas-web"
 worktree_root = "~/work-hub/wt/yape"
@@ -66,3 +75,22 @@ viewer = "wsl"            # side where Zellij runs
 server_host = "homelab"   # ssh alias reaching the server from that side (VS Code Remote-SSH)
 plugin = "file:~/.config/zellij/plugins/zellij-hub.wasm"
 hub_url = "https://homelab.tail108b7d.ts.net:8796"
+
+# ── personal projects (`hw project add <path> --yes`, then tuned by hand) ──
+[projects.yomeru]
+server_clone = "normal"   # agents may commit/push on the server
+
+[projects.yomeru.server]
+repo_path = "~/projects/yomeru"
+worktree_root = "~/work-hub/wt/yomeru"
+port_base = 3300          # yomeru's own dev unit is :7788, never touched
+post_create = ["cd backend && uv sync --locked -q", "cd frontend && npm ci --no-audit --no-fund"]
+dev_cmd = "cd frontend && npm run dev -- --port {port} --strictPort"
+watch_cmd = "cd frontend && npx vitest"
+validate = [
+  { name = "backend:ruff", cmd = "cd backend && uv run ruff check --select F yomeru tests scripts" },
+  { name = "backend:pytest", cmd = "cd backend && uv run pytest -q" },
+  { name = "frontend:tsc", cmd = "cd frontend && npx tsc --noEmit -p ." },
+  { name = "frontend:test", cmd = "cd frontend && npm test -- --reporter=dot" },
+  { name = "frontend:build", cmd = "cd frontend && npm run build" },
+]

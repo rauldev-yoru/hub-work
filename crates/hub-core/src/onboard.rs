@@ -307,12 +307,6 @@ pub fn propose(a: &ProposeArgs, det: &Detected) -> Proposal {
                 if tools.iter().any(|t| t == "pytest") || *uv {
                     checks.push((label(c, "pytest"), in_dir(d, &format!("{run} pytest -q"))));
                 }
-                if dev.is_none() {
-                    notes.push(
-                        "python: no dev_cmd guessed (set e.g. `uv run uvicorn app:app --port {port}`)"
-                            .into(),
-                    );
-                }
             }
             Component::Node {
                 pm,
@@ -377,6 +371,12 @@ pub fn propose(a: &ProposeArgs, det: &Detected) -> Proposal {
     }
     if det.components.is_empty() {
         notes.push("no known stack detected: add validate checks by hand".into());
+    }
+    if dev.is_none() && !det.components.is_empty() {
+        notes.push(
+            "no dev_cmd guessed: set one with {port} (e.g. `uv run uvicorn app:app --port {port}`)"
+                .into(),
+        );
     }
     let mut t = String::new();
     t.push_str(&format!(

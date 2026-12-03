@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# Alt+w: confirm, then close the tab this floating pane was opened in.
+read -rsn1 -p "¿Cerrar esta pestaña y sus paneles? [s/N] " a; echo
+case "$a" in s|S|y|Y) zellij action close-tab ;; esac

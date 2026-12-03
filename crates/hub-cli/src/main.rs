@@ -412,10 +412,16 @@ fn project_cmd(hub: &Hub, cfg_path: &std::path::Path, cmd: ProjectCmd, j: bool) 
 }
 
 fn backup(p: &std::path::Path) -> Result<PathBuf> {
+    // ms + never overwrite: two edits in the same second must keep both backups
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)?
-        .as_secs();
-    let b = p.with_extension(format!("toml.bak-{ts}"));
+        .as_millis();
+    let mut b = p.with_extension(format!("toml.bak-{ts}"));
+    let mut n = 1;
+    while b.exists() {
+        b = p.with_extension(format!("toml.bak-{ts}-{n}"));
+        n += 1;
+    }
     std::fs::copy(p, &b)?;
     Ok(b)
 }

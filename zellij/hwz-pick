@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# hub-work Alt+p picker (runs in a floating Zellij pane): fuzzy list of every
+# project's worktrees from the hub → Enter focuses its tab if open, otherwise
+# opens a new tab with the worktree layout (shell, dev log, tests suspended,
+# lazygit; server worktrees go through `ssh -t homelab`).
+# Needs curl, jq, fzf. Hub URL: $HUB_WORK_URL (default: the tailnet hub).
+set -uo pipefail
+HUB="${HUB_WORK_URL:-https://homelab.tail108b7d.ts.net:8796}"
+VIEWER="${HUB_WORK_VIEWER:-wsl}"
+
+pause() { read -rsn1 -p "$1 (tecla para cerrar)"; echo; }
+
+json=$(curl -sSf --max-time 20 "$HUB/api/zellij/picker") || { pause "hub no responde en $HUB"; exit 1; }
+# fields: tab, project, id, then the display line
+rows=$(jq -r '.[] | [ .tab, .project, (.worktree_id|tostring),
+  ( (if .active then "●" else " " end) + " " + .project + "\u0001" + ("#" + (.worktree_id|tostring)) + "\u0001" + .side
+    + "\u0001" + (.branch // "(detached)") + "\u0001" + .health + "\u0001" + (.validation // "sin validar")
+    + (if .dev_running then "\u0001dev" else "" end) ) ] | @tsv' <<<"$json")
+if [ -z "$rows" ]; then
+  pause "No hay worktrees gestionados todavía (créalos con hw new / la web)."
+  exit 0
+fi
+open_tabs=$(zellij action query-tab-names 2>/dev/null || true)
+pick=$(printf '%s\n' "$rows" | awk -F'\t' -v open="$open_tabs" '
+  BEGIN { n = split(open, o, "\n"); for (i = 1; i <= n; i++) isopen[o[i]] = 1 }
+  { m = split($4, f, "\001"); line = sprintf("%-14s %-5s %-6s %-44s %-7s %-11s", f[1], f[2], f[3], f[4], f[5], f[6]);
+    if (m > 6) line = line " " f[7]; if ($1 in isopen) line = line "  [abierto]";
+    print $1 "\t" $2 "\t" $3 "\t" line }' |
+  fzf --delimiter='\t' --with-nth=4 --no-sort --reverse --height=100% \
+      --prompt='worktree> ' --header=$'Enter: abrir/enfocar · Esc: salir   (● = activo en el hub)' ) || exit 0
+IFS=$'\t' read -r tab project id _ <<<"$pick"
+[ -n "${id:-}" ] || exit 0
+if printf '%s\n' "$open_tabs" | grep -Fxq -- "$tab"; then
+  exec zellij action go-to-tab-name -- "$tab"
+fi
+f=$(mktemp --suffix=.kdl)
+trap 'rm -f "$f"' EXIT
+if ! curl -sSf --max-time 20 -o "$f" "$HUB/api/projects/$project/worktrees/$id/layout?viewer=$VIEWER"; then
+  pause "no pude obtener el layout de #$id"
+  exit 1
+fi
+zellij action new-tab --layout "$f" --name "$tab"

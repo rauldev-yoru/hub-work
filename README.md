@@ -178,6 +178,42 @@ Progress = elapsed / mean historical duration of the same check kind in the proj
 (reports + finished activities); indeterminate without history. Slice usage (memory current/max,
 CPU %, tasks) is reported per side. Plugin tool: `hw_activity`.
 
+## Proyectos (multi-proyecto)
+
+Cada proyecto es un bloque `[projects.<nombre>]` con sus lados (`server`, `wsl`) y su política:
+
+- `server_clone = "readonly" | "normal"` (por proyecto). `readonly` (Yape): el clon del server
+  no puede commitear ni pushear — push URL `DISABLED` + `pre-commit` que falla, enlazado con un
+  `core.hooksPath` **absoluto** (uno relativo se resuelve dentro de cada worktree, donde no
+  existe, y los commits pasaban). `hw new` en el server lo verifica/repara; `hw project guard
+  <p> [--fix]` a mano. `normal` (proyectos personales): el server puede commitear y pushear.
+- Por lado: `env_files = [".env"]` (copiados del checkout principal si existen),
+  `post_create = [...]` (hooks tras node_modules + env; `{repo}` `{path}` `{port}`; fallos =
+  avisos). Ej. Yape: copiar `.husky/_` (generado y gitignorado) para que los hooks de git corran
+  en worktrees nuevos. `setup` sigue aceptándose como alias de `post_create`.
+
+```sh
+hw project add ~/projects/yomeru            # detecta stack y propone el bloque (dry run)
+hw project add ~/projects/yomeru --yes      # lo añade a config.toml (backup al lado)
+hw project add https://github.com/x/y.git   # URL: clona en ~/work-hub/clones/<n> (solo server)
+hw project add ~/Repo --side wsl --readonly # lado WSL / política readonly
+hw project ls | use <p> | rm <p> [--yes] | guard <p> [--fix]
+```
+
+Detección (raíz y un nivel): `package.json` + lock → node npm/pnpm/yarn (install, tsc/typecheck,
+lint, test, build, dev con `{port}`, watch vitest/jest; avisa de `.nvmrc`), `Cargo.toml` → rust
+(fmt/clippy/test con `CARGO_TARGET_DIR` compartido por proyecto), `pyproject.toml` + `uv.lock` →
+python uv (`uv sync`, ruff, pytest); monorepos mezclados (p. ej. yomeru `backend/` uv +
+`frontend/` npm) generan checks `dir:check`. `port_base` = primer bloque de 100 libre desde 3100
+(evita 3000, 5173, 7788, 8790, 8795, 8796). El bloque es un punto de partida: se ajusta a mano.
+`hw project rm` solo edita config.toml (nunca borra archivos) y se niega si quedan worktrees.
+
+**Proyecto activo**: `hw project use`, el selector de la web o el último `use`; se guarda en
+`active_project.json` con el último worktree activo de cada proyecto (volver a un proyecto
+restaura su worktree). Es el valor por defecto de `hw`, de las tools `hw_*`, de la línea de
+contexto del plugin de Hermes y de la barra de Zellij. API: `GET/POST /api/active-project`.
+hub-server relee config.toml cuando cambia (no hace falta reiniciarlo).
+
 ## Zellij (Fase B)
 
 Layouts por worktree generados por el hub + plugin WASM de estado con sincronización
@@ -218,10 +254,39 @@ hub_url = "https://homelab.tail108b7d.ts.net:8796"
 watch_cmd = "npx vitest --maxWorkers=2"   # panel tests (suspendido al abrir)
 ```
 
+### `hwz`: terminal normal + Alt+p (WSL)
+
+`hwz` abre (o se une a) la sesión `hub` con **una pestaña de terminal normal** en `~`
+(`hw layout --base` / `GET /api/zellij/layout/base`); las pestañas de worktree se abren solo
+cuando se piden. Atajos directos (sin modos) sobre el preset `default` de Zellij 0.46.1 — los
+modos Ctrl siguen igual (`zellij/config-hwz.kdl`, añadido al final de `~/.config/zellij/config.kdl`):
+
+| Tecla | Acción |
+|---|---|
+| Alt+t | pestaña nueva (terminal normal) |
+| Alt+1…9 | ir a la pestaña N |
+| Alt+w | cerrar pestaña (pregunta s/N) |
+| Alt+n | panel nuevo (del preset) |
+| Alt+flechas | mover foco (izq/der saltan de pestaña en el borde; del preset) |
+| Alt+p | selector del hub (reemplaza `TogglePaneInGroup` del preset) |
+
+Alt+p = `zellij/hwz-pick` en un panel flotante: `GET /api/zellij/picker` (todos los proyectos,
+el activo primero, con lado, estado git y última validación) → `fzf` → Enter enfoca la pestaña
+si ya está abierta o crea una con el layout del worktree (`zellij action new-tab --layout`);
+los worktrees del server entran por `ssh -t homelab`. Se eligió script + fzf en vez de un modo
+nuevo del plugin wasm: búsqueda difusa gratis, sin UI ni manejo de teclas en wasm, y usa las
+mismas acciones CLI de Zellij que se pueden probar headless. Requiere curl, jq y fzf en WSL.
+Solo las pestañas de worktree sincronizan con el hub (`POST use`); las normales nunca postean.
+
+Instalación WSL: `zellij-hub.wasm` → `~/.config/zellij/plugins/`, `hwz-pick` y `hwz-close-tab` →
+`~/.local/bin/`, `config-hwz.kdl` al final de `config.kdl`, `hwz-refresh` baja el layout base.
+Test headless: `zellij/e2e/e2e-wsl.sh` (tmux + XDG aislados + hub simulado).
+
 ### Plugin `zellij-hub` (crates/zellij-hub, wasm32-wasip1, zellij-tile =0.46.1)
 
-Barra de 1 línea: `● rama · lado · heavy n/max · ✓ ok` de la pestaña enfocada (`●` = es el activo
-del hub, `○` = no). Pestañas que no son worktrees muestran el activo del hub.
+Barra de 1 línea: `proyecto · ● rama · lado · heavy n/max · ✓ ok │ atajos Alt` de la pestaña
+enfocada (`●` = es el activo del hub, `○` = no). Pestañas normales muestran el activo del hub
+(o `terminal · Alt+p abre un worktree` si no hay); los atajos se recortan si no caben.
 
 - Solo la instancia de la pestaña enfocada consulta el hub (una por pestaña ≠ N pollers):
   `GET /api/zellij/status` cada 5 s (solo DB + /proc en el hub, sin git ni ssh).

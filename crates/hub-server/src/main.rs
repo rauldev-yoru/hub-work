@@ -170,6 +170,25 @@ async fn update(State(h): State<Shared>, Path((p, sel)): Path<(String, String)>)
     })
     .await
 }
+/// "Abrir en PC": prepared under the hub lock, the VS Code CLI (up to
+/// OPEN_PC_TIMEOUT s over ssh) runs after the lock is released.
+async fn open_pc(
+    State(h): State<Shared>,
+    headers: HeaderMap,
+    Path((p, sel)): Path<(String, String)>,
+) -> ApiResult {
+    require_action(&headers)?;
+    let msg = tokio::task::spawn_blocking(move || {
+        let job = {
+            let hub = h.lock().map_err(|_| anyhow::anyhow!("hub lock poisoned"))?;
+            hub.open_on_pc_prepare(Some(&p), &sel)?
+        };
+        job.run()
+    })
+    .await??;
+    Ok(Json(json!({ "message": msg })))
+}
+
 /// Runs a validation job on a blocking thread without holding the hub; when it
 /// ends, the next queued validation (if any) takes the freed slot.
 fn spawn_job(h: Shared, job: ValidateJob) {
@@ -490,6 +509,7 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/projects/{p}/worktrees/{sel}/dev/stop", post(dev_stop))
         .route("/api/projects/{p}/worktrees/{sel}/dev/log", get(dev_log))
         .route("/api/projects/{p}/worktrees/{sel}/update", post(update))
+        .route("/api/projects/{p}/worktrees/{sel}/open-pc", post(open_pc))
         .route("/api/projects/{p}/worktrees/{sel}/validate", post(validate))
         .route("/api/projects/{p}/worktrees/{sel}/report", get(report))
         .route("/api/projects/{p}/worktrees/{sel}/capture", post(capture))

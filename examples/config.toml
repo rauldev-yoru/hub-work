@@ -1,4 +1,6 @@
 wsl_host = "wsl-pc"
+# VS Code CLI of the Windows PC, run on the WSL side via interop ("Abrir en PC")
+pc_code = "/mnt/c/Program Files/Microsoft VS Code/bin/code"
 wsl_prelude = ['export PATH="$HOME/.nvm/versions/node/v24.22.3/bin:/home/linuxbrew/.linuxbrew/bin:$PATH"']
 
 server_prelude = [
@@ -24,6 +26,7 @@ node_modules = "hardlink"
 dev_cmd = "YAPE_REPO={path} ~/Yape/scripts/yape-dev.sh -p {port}"
 app_url = "http://localhost:{port}"
 editor_url = "vscode://vscode-remote/wsl+Ubuntu{path}"
+editor_remote = "wsl+Ubuntu"
 # WSL delegates only memory+pids: no cpu_quota/io_weight; external containment off until tested
 limits = { memory_high = "6G", memory_max = "8G", slice_memory_max = "10G" }
 contain_external = false
@@ -39,6 +42,8 @@ node_modules = "hardlink"
 dev_cmd = "npm run dev -- -p {port}"
 app_url = "http://homelab.tail108b7d.ts.net:{port}"
 editor_url = "vscode://vscode-remote/ssh-remote+homelab{path}"
+# how the PC's VS Code reaches this server (Remote-SSH host alias)
+editor_remote = "ssh-remote+homelab"
 update = true
 # every hub-run heavy job runs in a transient systemd user scope under hub-heavy.slice
 limits = { memory_high = "6G", memory_max = "8G", cpu_quota = "600%", io_weight = 50, slice_memory_max = "12G", slice_cpu_quota = "1000%" }

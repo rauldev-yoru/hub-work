@@ -24,10 +24,10 @@ STATE = Path(os.environ.get("HUB_WORK_STATE", Path.home() / ".local/state/hub-wo
 TIMEOUT = 120
 
 
-def _call(method: str, path: str, body: dict | None = None) -> dict:
+def _call(method: str, path: str, body: dict | None = None, headers: dict | None = None) -> dict:
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(API + path, data=data, method=method,
-                                 headers={"content-type": "application/json"})
+                                 headers={"content-type": "application/json", **(headers or {})})
     try:
         with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
             return {"ok": True, "data": json.loads(r.read() or b"null")}
@@ -263,6 +263,12 @@ def _promote(params, **_):
     return _out(_call("POST", f"/api/projects/{_project(params)}/worktrees/{_sel(params)}/promote", body))
 
 
+def _open_pc(params, **_):
+    # Raul asked for it: same guard header the web sends for human actions
+    return _out(_call("POST", f"/api/projects/{_project(params)}/worktrees/{_sel(params)}/open-pc",
+                      headers={"X-Hub-Action": "1"}))
+
+
 def _activity(params, **_):
     r = _call("GET", "/api/activity")
     if not r.get("ok") or params.get("full"):
@@ -306,6 +312,8 @@ TOOLS = [
      {"sel": {"type": "string", "description": "Server worktree id or branch."},
       "at_base": {"type": "boolean", "description": "Branch from the exact base commit when it exists in WSL but main lacks it."},
       "project": _PROJECT}, ["sel"]),
+    ("hw_open_pc", _open_pc, "'Abrir en PC': open a worktree (server or WSL side) in VS Code on Raul's Windows PC (runs the VS Code CLI through WSL interop; server worktrees open via Remote-SSH). Only when Raul asks to open something on his PC. Fails with 'PC apagada o WSL inactivo' when the PC is off — report it, don't retry.",
+     {"sel": {"type": "string", "description": "Worktree id or branch name."}, "project": _PROJECT}, ["sel"]),
     ("hw_activity", _activity, "Heavy work in progress across worktrees (server + WSL): hub validations (running/queued with position), tsc/lint/test/build/npm-install runs and promotions detected from agent terminals or running processes, ETA progress, recent results, heavy-job slots and resource-slice usage. Use before starting heavy work or to report progress.",
      {"full": {"type": "boolean", "description": "Return the raw API payload (with output tails)."}}, []),
 ]

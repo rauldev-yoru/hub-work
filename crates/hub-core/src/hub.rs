@@ -796,6 +796,83 @@ impl Hub {
     }
 }
 
+/// Seconds the VS Code CLI may take on the PC before "Abrir en PC" gives up.
+pub const OPEN_PC_TIMEOUT: u32 = 20;
+/// Spanish error shown when the PC/WSL can't be reached.
+pub const PC_OFFLINE: &str = "PC apagada o WSL inactivo";
+
+/// Ready-to-run "Abrir en PC": built under the hub lock, run without it.
+pub struct OpenPc {
+    exec: Box<dyn Exec>,
+    script: String,
+    pub id: i64,
+    pub remote: String,
+    pub path: String,
+}
+
+impl OpenPc {
+    pub fn run(self) -> Result<String> {
+        match self.exec.sh(&self.script) {
+            Err(ExecError::Offline(_)) => bail!("{PC_OFFLINE}"),
+            Err(e) => Err(e.into()),
+            Ok(o) if o.code == 124 => {
+                bail!("VS Code no respondió en {OPEN_PC_TIMEOUT}s en la PC")
+            }
+            Ok(o) if o.code == 127 => bail!("no se encontró VS Code en la PC (pc_code)"),
+            Ok(o) if !o.ok() => bail!(
+                "VS Code falló (exit {}): {}{}",
+                o.code,
+                o.stderr.trim(),
+                o.stdout.trim()
+            ),
+            Ok(_) => Ok(format!(
+                "#{} abierto en VS Code de la PC ({} {})",
+                self.id, self.remote, self.path
+            )),
+        }
+    }
+}
+
+impl Hub {
+    /// Prepare opening a worktree in VS Code on Raul's PC. Always runs on the
+    /// WSL side (Windows interop); server worktrees open via `ssh-remote+…`.
+    pub fn open_on_pc_prepare(&self, project: Option<&str>, sel: &str) -> Result<OpenPc> {
+        let (w, sc) = self.side_wt(project, sel)?;
+        let remote = sc.editor_remote.clone().unwrap_or_else(|| {
+            match w.side {
+                Side::Wsl => "wsl+Ubuntu",
+                Side::Server => "ssh-remote+homelab",
+            }
+            .into()
+        });
+        // WSL paths may start with ~/: expand on the WSL side; server paths are absolute
+        let path = match w.side {
+            Side::Wsl => qp(&w.path),
+            Side::Server => q(&w.path),
+        };
+        let script = format!(
+            "c={code}; [ -x \"$c\" ] || exit 127; \
+             cd /mnt/c 2>/dev/null || cd /; \
+             timeout -k 2 {t} \"$c\" --remote {r} {p} </dev/null",
+            code = q(&self.cfg.pc_code),
+            t = OPEN_PC_TIMEOUT,
+            r = q(&remote),
+            p = path
+        );
+        Ok(OpenPc {
+            exec: self.exec(Side::Wsl),
+            script,
+            id: w.id,
+            remote,
+            path: w.path,
+        })
+    }
+
+    pub fn open_on_pc(&self, project: Option<&str>, sel: &str) -> Result<String> {
+        self.open_on_pc_prepare(project, sel)?.run()
+    }
+}
+
 /// Lines of output kept per check.
 pub const TAIL_LINES: usize = 80;
 /// Per-check wall clock limit (seconds).
@@ -1067,18 +1144,81 @@ mod tests {
     }
 
     fn fx_with(max: usize, extra: &str) -> Fx {
+        fx_top("", max, extra)
+    }
+
+    fn fx_top(top: &str, max: usize, extra: &str) -> Fx {
         let t = tempfile::tempdir().unwrap();
         let repo = t.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         sh(&repo, "git init -q -b main && git -c user.email=a@b -c user.name=t commit -q --allow-empty -m init && git branch a && git branch b && git branch c && git init -q --bare ../origin.git && git remote add origin ../origin.git && git push -q origin --all && mkdir -p node_modules/x && echo 1 > node_modules/x/f && echo node_modules > .git/info/exclude");
         let cfg = Config::parse(&format!(
-            "[projects.p]\nmax_worktrees = {max}\n[projects.p.server]\nrepo_path = {r:?}\nworktree_root = {w:?}\nport_base = 3100\nnode_modules = \"hardlink\"\n{extra}",
+            "{top}[projects.p]\nmax_worktrees = {max}\n[projects.p.server]\nrepo_path = {r:?}\nworktree_root = {w:?}\nport_base = 3100\nnode_modules = \"hardlink\"\n{extra}",
             r = repo.to_str().unwrap(),
             w = t.path().join("wt").to_str().unwrap()
         ))
         .unwrap();
         let hub = Hub::new(cfg, &t.path().join("state")).unwrap();
         Fx { _t: t, hub, repo }
+    }
+
+    #[test]
+    fn open_on_pc_runs_code_cli_on_wsl_side() {
+        let t = tempfile::tempdir().unwrap();
+        let fake = t.path().join("code");
+        let log = t.path().join("args");
+        std::fs::write(
+            &fake,
+            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n", log.display()),
+        )
+        .unwrap();
+        sh(t.path(), "chmod +x code");
+        let top = format!(
+            "wsl_host = \"local\"\npc_code = {:?}\n",
+            fake.to_str().unwrap()
+        );
+        let f = fx_top(&top, 3, "editor_remote = \"ssh-remote+box\"\n");
+        let a = f
+            .hub
+            .create(None, "a", Side::Server, Origin::Agent)
+            .unwrap();
+        let msg = f.hub.open_on_pc(None, &a.worktree.id.to_string()).unwrap();
+        assert!(msg.contains("abierto"), "{msg}");
+        let args = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            args,
+            format!("--remote\nssh-remote+box\n{}\n", a.worktree.path)
+        );
+    }
+
+    #[test]
+    fn open_on_pc_default_remote_and_missing_cli() {
+        let f = fx_top("wsl_host = \"local\"\npc_code = \"/nope/code\"\n", 3, "");
+        let a = f
+            .hub
+            .create(None, "a", Side::Server, Origin::Agent)
+            .unwrap();
+        let prep = f
+            .hub
+            .open_on_pc_prepare(None, &a.worktree.id.to_string())
+            .unwrap();
+        assert_eq!(prep.remote, "ssh-remote+homelab");
+        let e = prep.run().unwrap_err();
+        assert!(format!("{e:#}").contains("no se encontró VS Code"), "{e:#}");
+    }
+
+    #[test]
+    fn open_on_pc_offline_is_spanish() {
+        let f = fx_top("wsl_host = \"hub-work-no-such-host.invalid\"\n", 3, "");
+        let a = f
+            .hub
+            .create(None, "a", Side::Server, Origin::Agent)
+            .unwrap();
+        let e = f
+            .hub
+            .open_on_pc(None, &a.worktree.id.to_string())
+            .unwrap_err();
+        assert_eq!(format!("{e:#}"), PC_OFFLINE);
     }
 
     #[test]

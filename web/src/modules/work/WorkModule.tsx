@@ -237,6 +237,7 @@ export default function WorkModule() {
                       onUse: () => run(`use${w.id}`, () => api.use(project, w.id), () => `Activo: ${w.branch ?? w.path}`),
                       onAdopt: () => run(`adopt${w.id}`, () => api.adopt(project, w.id), () => `#${w.id} ahora gestionado (cuenta para el tope)`),
                       onDev: () => run(`dev${w.id}`, () => (w.dev_running ? api.devStop(project, w.id) : api.devStart(project, w.id))),
+                      onOpenPc: () => run(`pc${w.id}`, () => api.openPc(project, w.id)),
                       onUpdate: () => run(`upd${w.id}`, () => api.update(project, w.id)),
                       onValidate: () =>
                         run(`val${w.id}`, () => api.validate(project, w.id).finally(refreshActivity), (x) => x.status === "queued" ? `#${w.id} en cola (posición ${x.queue_position}): límite de trabajos pesados` : `Validando #${w.id} (reporte ${x.report_id})`),

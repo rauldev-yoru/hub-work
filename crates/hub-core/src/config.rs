@@ -27,8 +27,15 @@ pub struct Config {
     /// change sets older than this are pruned (unless their promotion is pending)
     #[serde(default = "default_cs_days")]
     pub changesets_max_days: u32,
+    /// VS Code CLI of Raul's PC, run on the WSL side through interop ("Abrir en PC")
+    #[serde(default = "default_pc_code")]
+    pub pc_code: String,
     #[serde(default)]
     pub projects: BTreeMap<String, ProjectCfg>,
+}
+
+fn default_pc_code() -> String {
+    "/mnt/c/Program Files/Microsoft VS Code/bin/code".into()
 }
 
 /// Resource containment for heavy jobs of one side (systemd user scopes under
@@ -170,6 +177,10 @@ pub struct SideCfg {
     pub app_url: Option<String>,
     /// editor deep link; placeholders {path}
     pub editor_url: Option<String>,
+    /// `code --remote` authority used by "Abrir en PC" for worktrees of this side
+    /// (default: wsl → `wsl+Ubuntu`, server → `ssh-remote+homelab`)
+    #[serde(default)]
+    pub editor_remote: Option<String>,
     /// allow `update` (fetch + ff-only). Off for WSL: fetching there is Raul's.
     #[serde(default)]
     pub update: bool,

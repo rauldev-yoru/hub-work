@@ -137,6 +137,7 @@ export const api = {
   devStart: (p: string, id: number) => req<Msg>("POST", `${WT(p, id)}/dev/start`),
   devStop: (p: string, id: number) => req<Msg>("POST", `${WT(p, id)}/dev/stop`),
   devLog: (p: string, id: number) => req<{ log: string }>("GET", `${WT(p, id)}/dev/log?lines=300`),
+  openPc: (p: string, id: number) => req<Msg>("POST", `${WT(p, id)}/open-pc`),
   update: (p: string, id: number) => req<Msg>("POST", `${WT(p, id)}/update`),
   diff: (id: number) => req<{ diff: string }>("GET", `/api/changesets/${id}/diff`),
   promote: (p: string, id: number, atBase = false) => req<PromoteStarted>("POST", `${WT(p, id)}/promote`, { at_base: atBase }),

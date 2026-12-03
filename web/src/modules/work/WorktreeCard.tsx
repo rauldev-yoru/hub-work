@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   Check, ChevronDown, ChevronRight, Code2, Download, ExternalLink, GitBranch, Loader2, Play, Plus, ScrollText,
-  FileDiff, Laptop, ShieldCheck, Square, Trash2,
+  FileDiff, Laptop, Monitor, ShieldCheck, Square, Trash2,
 } from "lucide-react";
 import type { ChangeSet, Report, WorktreeView } from "../../api";
 import { cn } from "../../lib/cn";
@@ -30,6 +30,7 @@ export type CardActions = {
   onUse: () => void;
   onAdopt: () => void;
   onDev: () => void;
+  onOpenPc: () => void;
   onUpdate: () => void;
   onValidate: () => void;
   onLog: () => void;
@@ -142,10 +143,23 @@ export function WorktreeCard({ w, busy, a, wslOnline = true, baseReady }: { w: W
             <ExternalLink /> Abrir app
           </LinkButton>
         )}
+        {/* "Abrir en PC": works from any device (the hub runs VS Code on Raul's PC via WSL) */}
+        <Button
+          onClick={a.onOpenPc}
+          disabled={dis || !wslOnline}
+          title={wslOnline ? "Abre este worktree en VS Code en tu PC" : "PC apagada o WSL inactivo"}
+        >
+          {spin(`pc${w.id}`, <Monitor />)} {wslOnline ? "Abrir en PC" : "PC apagada"}
+        </Button>
+        {/* vscode:// only works when this browser runs on the PC: small secondary link, desktop pointers only */}
         {w.editor_url && (
-          <LinkButton href={w.editor_url}>
-            <Code2 /> VS Code
-          </LinkButton>
+          <a
+            href={w.editor_url}
+            className="hidden items-center gap-1 self-center rounded-md px-1.5 py-1 text-xs text-muted hover:text-ink [@media(hover:hover)_and_(pointer:fine)_and_(min-width:1024px)]:inline-flex"
+            title="Abrir con VS Code en este equipo (vscode://)"
+          >
+            <Code2 className="size-3.5" /> aquí
+          </a>
         )}
         {w.can_update && w.managed && (
           <Button onClick={a.onUpdate} disabled={dis} title="fetch + fast-forward">

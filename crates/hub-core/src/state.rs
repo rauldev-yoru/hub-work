@@ -767,6 +767,11 @@ impl State {
         Ok(())
     }
 
+    pub fn clear_active(&self) -> Result<()> {
+        self.conn.execute("DELETE FROM active WHERE k=1", [])?;
+        Ok(())
+    }
+
     pub fn active(&self) -> Result<Option<i64>> {
         Ok(self
             .conn

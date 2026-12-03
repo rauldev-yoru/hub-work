@@ -2,7 +2,7 @@ use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-use crate::config::{Check, Config, Limits, NodeModules, ProjectCfg};
+use crate::config::{Check, CloneMode, Config, Limits, NodeModules, ProjectCfg};
 use crate::exec::{q, qp, Exec, ExecError, LocalExec, SshExec};
 use crate::git;
 use crate::model::{
@@ -26,6 +26,8 @@ pub struct SyncReport {
 #[derive(Debug, Serialize)]
 pub struct Listing {
     pub project: String,
+    /// server clone policy: readonly | normal
+    pub server_clone: &'static str,
     pub max_worktrees: usize,
     pub managed: usize,
     pub offline: Vec<Side>,
@@ -36,6 +38,21 @@ pub struct Listing {
 pub struct Created {
     pub worktree: Worktree,
     pub warnings: Vec<String>,
+}
+
+/// `active_project.json`: active project + last active worktree per project.
+#[derive(Debug, Serialize, serde::Deserialize, Default)]
+struct Focus {
+    project: Option<String>,
+    #[serde(default)]
+    last: std::collections::BTreeMap<String, i64>,
+}
+
+#[derive(Debug, Serialize, serde::Deserialize, Clone, PartialEq)]
+pub struct ProjectFocus {
+    pub project: Option<String>,
+    /// active worktree, only when it belongs to `project`
+    pub active: Option<ActiveContext>,
 }
 
 pub fn sanitize(branch: &str) -> String {
@@ -77,9 +94,92 @@ impl Hub {
         }
     }
 
+    /// Named project, else the active project (`hw project use` / web switcher /
+    /// last `use`), else the only configured one.
     fn project(&self, name: Option<&str>) -> Result<(String, &ProjectCfg)> {
-        let (n, p) = self.cfg.project(name)?;
+        let def = if name.is_none() {
+            self.active_project()
+        } else {
+            None
+        };
+        let (n, p) = self.cfg.project_or(name, def.as_deref())?;
         Ok((n.to_string(), p))
+    }
+
+    fn focus_file(&self) -> PathBuf {
+        self.state_dir.join("active_project.json")
+    }
+
+    fn read_focus(&self) -> Focus {
+        std::fs::read_to_string(self.focus_file())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn write_focus(&self, f: &Focus) -> Result<()> {
+        std::fs::create_dir_all(&self.state_dir)?;
+        std::fs::write(self.focus_file(), serde_json::to_string_pretty(f)?)?;
+        Ok(())
+    }
+
+    /// Active project: the stored one if still configured, else the project of
+    /// the active worktree, else the only project.
+    pub fn active_project(&self) -> Option<String> {
+        let f = self.read_focus();
+        if let Some(p) = f.project.filter(|p| self.cfg.projects.contains_key(p)) {
+            return Some(p);
+        }
+        if let Ok(Some(id)) = self.state.active() {
+            if let Ok(Some(w)) = self.state.get(id) {
+                return Some(w.project);
+            }
+        }
+        (self.cfg.projects.len() == 1).then(|| self.cfg.projects.keys().next().unwrap().clone())
+    }
+
+    /// Active project + its active worktree (None when the active worktree
+    /// belongs to another project or there is none).
+    pub fn focus(&self) -> Result<ProjectFocus> {
+        let project = self.active_project();
+        let active = self
+            .where_()?
+            .filter(|a| Some(&a.project) == project.as_ref());
+        Ok(ProjectFocus { project, active })
+    }
+
+    /// Switch the active project (web switcher, `hw project use`). The active
+    /// worktree is remembered per project: switching away stores it, switching
+    /// back restores it (if it still exists).
+    pub fn set_active_project(&self, name: &str) -> Result<ProjectFocus> {
+        if !self.cfg.projects.contains_key(name) {
+            bail!("unknown project '{name}'");
+        }
+        let mut f = self.read_focus();
+        if let Some(cur) = self.where_()? {
+            f.last.insert(cur.project.clone(), cur.worktree_id);
+        }
+        f.project = Some(name.to_string());
+        self.write_focus(&f)?;
+        let current = self.where_()?.map(|a| a.project);
+        if current.as_deref() != Some(name) {
+            let back = f
+                .last
+                .get(name)
+                .copied()
+                .and_then(|id| self.state.get(id).ok().flatten())
+                .filter(|w| w.project == name);
+            match back {
+                Some(w) => {
+                    self.use_(Some(name), &w.id.to_string())?;
+                }
+                None => {
+                    self.state.clear_active()?;
+                    let _ = std::fs::remove_file(self.state_dir.join("active.json"));
+                }
+            }
+        }
+        self.focus()
     }
 
     pub fn sync(&self, project: Option<&str>) -> Result<SyncReport> {
@@ -178,6 +278,7 @@ impl Hub {
         views.sort_by_key(|v| (!v.wt.managed, v.wt.side, v.wt.id));
         Ok(Listing {
             project: name.clone(),
+            server_clone: p.server_clone.as_str(),
             max_worktrees: p.max_worktrees,
             managed: self.state.managed_count(&name)?,
             offline,
@@ -236,7 +337,18 @@ impl Hub {
             port: Some(port),
             managed: true,
         })?;
-        let warnings = prepare(&*ex, sc, &path);
+        let mut warnings = prepare(&*ex, sc, &path, Some(port));
+        if side == Side::Server && p.server_clone == CloneMode::Readonly {
+            match self.readonly_guard_on(&*ex, &sc.repo_path, true) {
+                Ok(GuardState::Ok) => {}
+                Ok(GuardState::Repaired) => warnings.push(format!(
+                    "readonly guard of {} was incomplete and has been repaired",
+                    sc.repo_path
+                )),
+                Ok(GuardState::Missing) => unreachable!(),
+                Err(e) => warnings.push(format!("readonly guard: {e:#}")),
+            }
+        }
         Ok(Created {
             worktree: self.state.get(id)?.unwrap(),
             warnings,
@@ -270,6 +382,10 @@ impl Hub {
     pub fn use_(&self, project: Option<&str>, sel: &str) -> Result<ActiveContext> {
         let w = self.resolve(project, sel)?;
         self.state.set_active(w.id)?;
+        let mut f = self.read_focus();
+        f.project = Some(w.project.clone());
+        f.last.insert(w.project.clone(), w.id);
+        self.write_focus(&f)?;
         let ctx = ActiveContext {
             project: w.project.clone(),
             worktree_id: w.id,
@@ -355,9 +471,22 @@ impl Hub {
     }
 }
 
-/// node_modules + setup commands for a freshly created worktree; failures are warnings.
-fn prepare(ex: &dyn Exec, sc: &crate::config::SideCfg, path: &str) -> Vec<String> {
-    prepare_in(ex, sc, path, None)
+/// node_modules + env files + post_create hooks for a freshly created
+/// worktree; failures are warnings.
+fn prepare(
+    ex: &dyn Exec,
+    sc: &crate::config::SideCfg,
+    path: &str,
+    port: Option<u16>,
+) -> Vec<String> {
+    prepare_in(ex, sc, path, port, None)
+}
+
+/// `{path}` `{repo}` `{port}` in a post_create hook (paths shell-quoted, `~` expanded on the side).
+pub fn fill_hook(cmd: &str, repo: &str, path: &str, port: Option<u16>) -> String {
+    cmd.replace("{path}", &qp(path))
+        .replace("{repo}", &qp(repo))
+        .replace("{port}", &port.map(|p| p.to_string()).unwrap_or_default())
 }
 
 /// `prepare` with `npm ci` run inside the side's heavy limits (systemd scope
@@ -366,6 +495,7 @@ fn prepare_in(
     ex: &dyn Exec,
     sc: &crate::config::SideCfg,
     path: &str,
+    port: Option<u16>,
     unit: Option<&str>,
 ) -> Vec<String> {
     let mut warnings = vec![];
@@ -388,12 +518,72 @@ fn prepare_in(
             warnings.push(format!("node_modules: {e:#}"));
         }
     }
-    for cmd in &sc.setup {
-        if let Err(e) = git_out(ex, &format!("cd {} && {cmd}", qp(path))) {
-            warnings.push(format!("setup `{cmd}`: {e:#}"));
+    for f in &sc.env_files {
+        let s = format!(
+            "if [ -e {r}/{f} ]; then cp -p {r}/{f} {p}/{f}; fi",
+            r = qp(&sc.repo_path),
+            p = qp(path),
+            f = q(f)
+        );
+        if let Err(e) = git_out(ex, &s) {
+            warnings.push(format!("env file `{f}`: {e:#}"));
+        }
+    }
+    for cmd in &sc.post_create {
+        let c = fill_hook(cmd, &sc.repo_path, path, port);
+        if let Err(e) = git_out(ex, &format!("cd {} && {c}", qp(path))) {
+            warnings.push(format!("post_create `{cmd}`: {e:#}"));
         }
     }
     warnings
+}
+
+/// State of a read-only clone's guard (push URL DISABLED + failing pre-commit
+/// hook reached through an ABSOLUTE core.hooksPath: a relative one resolves
+/// inside each worktree, where it doesn't exist, so commits slipped through).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GuardState {
+    Ok,
+    Missing,
+    Repaired,
+}
+
+/// Script checking (and with `fix`, installing) the read-only guard of a clone.
+pub fn readonly_guard_script(repo: &str, fix: bool) -> String {
+    let f = if fix { "true" } else { "false" };
+    format!(
+        "r={r}; g=$(git -C \"$r\" rev-parse --absolute-git-dir) || exit 3; ok=1; \
+         [ \"$(git -C \"$r\" config --get remote.origin.pushurl)\" = DISABLED ] || {{ ok=0; {f} && git -C \"$r\" config remote.origin.pushurl DISABLED; }}; \
+         [ -x \"$g/hub-hooks/pre-commit\" ] || {{ ok=0; {f} && mkdir -p \"$g/hub-hooks\" && printf '#!/bin/sh\\necho \"hub-work: read-only clone, commit from WSL\" >&2\\nexit 1\\n' > \"$g/hub-hooks/pre-commit\" && chmod +x \"$g/hub-hooks/pre-commit\"; }}; \
+         [ \"$(git -C \"$r\" config --get core.hooksPath)\" = \"$g/hub-hooks\" ] || {{ ok=0; {f} && git -C \"$r\" config core.hooksPath \"$g/hub-hooks\"; }}; \
+         echo ok=$ok",
+        r = qp(repo)
+    )
+}
+
+impl Hub {
+    fn readonly_guard_on(&self, ex: &dyn Exec, repo: &str, fix: bool) -> Result<GuardState> {
+        let out = git_out(ex, &readonly_guard_script(repo, fix))?;
+        Ok(match (kv(&out, "ok"), fix) {
+            ("1", _) => GuardState::Ok,
+            (_, true) => GuardState::Repaired,
+            _ => GuardState::Missing,
+        })
+    }
+
+    /// Check (or with `fix`, install) the read-only guard of a project's
+    /// server clone. Refuses for `server_clone = normal` projects.
+    pub fn readonly_guard(&self, project: Option<&str>, fix: bool) -> Result<GuardState> {
+        let (name, p) = self.project(project)?;
+        if p.server_clone != CloneMode::Readonly {
+            bail!("project '{name}' has server_clone = normal: no guard to install");
+        }
+        let sc = p
+            .side(Side::Server)
+            .with_context(|| format!("project '{name}' has no server side"))?;
+        self.readonly_guard_on(&*self.exec(Side::Server), &sc.repo_path, fix)
+    }
 }
 
 /// Branch the WSL side starts promoted change sets from (never fetched by the hub).
@@ -676,7 +866,13 @@ impl PromoteJob {
         })?;
         st.changeset_promoted(cs.id, id)?;
         step("node_modules")?;
-        let warnings = prepare_in(ex, sc, &path, Some(&format!("hub-prom-{}", cs.id)));
+        let warnings = prepare_in(
+            ex,
+            sc,
+            &path,
+            Some(port),
+            Some(&format!("hub-prom-{}", cs.id)),
+        );
         Ok(Promoted {
             worktree: st.get(id)?.context("worktree vanished")?,
             changeset: st.changeset(cs.id)?.context("change set vanished")?,
@@ -1194,11 +1390,54 @@ impl Hub {
             });
         }
         Ok(crate::zellij::ZellijStatus {
+            project: self.active_project(),
             active: self.state.active()?,
             heavy_running: self.heavy_running()?,
             max_heavy_jobs: self.cfg.max_heavy_jobs,
             tabs,
         })
+    }
+
+    /// Base `hwz` layout: one plain terminal tab.
+    pub fn layout_base(&self) -> String {
+        crate::zellij::render_base(&self.cfg.zellij)
+    }
+
+    /// Alt+p picker rows: managed worktrees of every project (active project
+    /// first) with side, live health and last validation. Offline sides keep
+    /// their rows (health `offline`).
+    pub fn picker(&self) -> Result<Vec<crate::zellij::PickerItem>> {
+        let tabs = self.zellij_tabs(None)?;
+        let mut names: Vec<String> = self.cfg.projects.keys().cloned().collect();
+        let act = self.active_project();
+        names.sort_by_key(|n| (Some(n) != act.as_ref(), n.clone()));
+        let mut out = vec![];
+        for n in names {
+            let l = self.ls(Some(&n))?;
+            for v in l.worktrees.into_iter().filter(|v| v.wt.managed) {
+                let Some((tab, _)) = tabs.iter().find(|(_, w)| w.id == v.wt.id) else {
+                    continue;
+                };
+                out.push(crate::zellij::PickerItem {
+                    project: n.clone(),
+                    worktree_id: v.wt.id,
+                    side: v.wt.side,
+                    branch: v.wt.branch.clone(),
+                    tab: tab.clone(),
+                    health: match v.health {
+                        Health::Clean => "clean",
+                        Health::Dirty => "dirty",
+                        Health::Missing => "missing",
+                        Health::Offline => "offline",
+                    }
+                    .into(),
+                    validation: v.report.map(|r| r.status),
+                    active: v.active,
+                    dev_running: v.dev_running,
+                });
+            }
+        }
+        Ok(out)
     }
 
     pub fn report(&self, project: Option<&str>, sel: &str) -> Result<Option<Report>> {
@@ -1247,12 +1486,16 @@ mod tests {
     }
 
     fn fx_top(top: &str, max: usize, extra: &str) -> Fx {
+        fx_mode("normal", top, max, extra)
+    }
+
+    fn fx_mode(mode: &str, top: &str, max: usize, extra: &str) -> Fx {
         let t = tempfile::tempdir().unwrap();
         let repo = t.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         sh(&repo, "git init -q -b main && git -c user.email=a@b -c user.name=t commit -q --allow-empty -m init && git branch a && git branch b && git branch c && git init -q --bare ../origin.git && git remote add origin ../origin.git && git push -q origin --all && mkdir -p node_modules/x && echo 1 > node_modules/x/f && echo node_modules > .git/info/exclude");
         let cfg = Config::parse(&format!(
-            "{top}[projects.p]\nmax_worktrees = {max}\n[projects.p.server]\nrepo_path = {r:?}\nworktree_root = {w:?}\nport_base = 3100\nnode_modules = \"hardlink\"\n{extra}",
+            "{top}[projects.p]\nmax_worktrees = {max}\nserver_clone = \"{mode}\"\n[projects.p.server]\nrepo_path = {r:?}\nworktree_root = {w:?}\nport_base = 3100\nnode_modules = \"hardlink\"\n{extra}",
             r = repo.to_str().unwrap(),
             w = t.path().join("wt").to_str().unwrap()
         ))
@@ -1290,6 +1533,12 @@ mod tests {
         assert!(!l.contains("ssh"));
         let st = f.hub.zellij_status().unwrap();
         assert_eq!(st.active, Some(b.worktree.id));
+        assert_eq!(st.project.as_deref(), Some("p"));
+        let pk = f.hub.picker().unwrap();
+        assert_eq!(pk.len(), 2);
+        assert!(pk
+            .iter()
+            .any(|i| i.tab == "b" && i.active && i.health == "clean"));
         assert_eq!(st.max_heavy_jobs, 2);
         let tabs: Vec<_> = st
             .tabs
@@ -1298,6 +1547,113 @@ mod tests {
             .collect();
         assert_eq!(tabs, vec![("a", a.worktree.id), ("b", b.worktree.id)]);
         assert!(st.tabs.iter().all(|t| t.validation.is_none()));
+    }
+
+    #[test]
+    fn readonly_guard_blocks_commits_in_worktrees() {
+        let f = fx_mode("readonly", "", 3, "");
+        assert_eq!(
+            f.hub.readonly_guard(None, false).unwrap(),
+            GuardState::Missing
+        );
+        // a relative hooksPath (the old guard) is reported and repaired on create
+        sh(
+            &f.repo,
+            "git config core.hooksPath .git/hub-hooks && git config remote.origin.pushurl DISABLED",
+        );
+        let a = f
+            .hub
+            .create(None, "a", Side::Server, Origin::Agent)
+            .unwrap();
+        assert!(
+            a.warnings.iter().any(|w| w.contains("repaired")),
+            "{:?}",
+            a.warnings
+        );
+        assert_eq!(f.hub.readonly_guard(None, false).unwrap(), GuardState::Ok);
+        let o = LocalExec::default()
+            .sh(&format!(
+                "cd {} && git -c user.email=a@b -c user.name=t commit -q --allow-empty -m x",
+                q(&a.worktree.path)
+            ))
+            .unwrap();
+        assert!(!o.ok(), "commit in a readonly worktree must fail");
+        assert!(o.stderr.contains("read-only"), "{}", o.stderr);
+    }
+
+    #[test]
+    fn normal_clone_commits_and_hooks_run() {
+        let t = tempfile::tempdir().unwrap();
+        let repo = t.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        sh(&repo, "git init -q -b main && mkdir -p .husky/_ && echo h > .husky/_/h && echo x > .husky/pre-commit && echo .husky/_ > .gitignore && echo SECRET=1 > .env && echo .env >> .gitignore && git add .gitignore .husky/pre-commit && git -c user.email=a@b -c user.name=t commit -q -m init && git branch a");
+        let cfg = Config::parse(&format!(
+            "[projects.n]\nserver_clone = \"normal\"\n[projects.n.server]\nrepo_path = {r:?}\nworktree_root = {w:?}\nport_base = 3300\nenv_files = [\".env\", \".env.missing\"]\npost_create = [\"mkdir -p .husky && cp -a {{repo}}/.husky/_ .husky/\", \"echo {{port}} > port.txt\"]\n",
+            r = repo.to_str().unwrap(),
+            w = t.path().join("wt").to_str().unwrap()
+        ))
+        .unwrap();
+        let hub = Hub::new(cfg, &t.path().join("state")).unwrap();
+        let a = hub.create(None, "a", Side::Server, Origin::Agent).unwrap();
+        assert!(a.warnings.is_empty(), "{:?}", a.warnings);
+        let p = Path::new(&a.worktree.path);
+        assert!(p.join(".husky/_/h").exists());
+        assert_eq!(
+            std::fs::read_to_string(p.join(".env")).unwrap(),
+            "SECRET=1\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(p.join("port.txt")).unwrap().trim(),
+            "3300"
+        );
+        sh(
+            p,
+            "git -c user.email=a@b -c user.name=t commit -q --allow-empty -m ok",
+        );
+        assert!(hub.readonly_guard(None, false).is_err());
+        assert_eq!(hub.ls(None).unwrap().server_clone, "normal");
+    }
+
+    #[test]
+    fn active_project_defaults_and_is_remembered() {
+        let t = tempfile::tempdir().unwrap();
+        let mk = |n: &str| {
+            let r = t.path().join(n);
+            std::fs::create_dir(&r).unwrap();
+            sh(&r, "git init -q -b main && git -c user.email=a@b -c user.name=t commit -q --allow-empty -m i && git branch a && git branch b");
+            r
+        };
+        let (r1, r2) = (mk("one"), mk("two"));
+        let cfg = Config::parse(&format!(
+            "[projects.one.server]\nrepo_path = {:?}\nworktree_root = {:?}\nport_base = 3100\n[projects.two]\nserver_clone = \"normal\"\n[projects.two.server]\nrepo_path = {:?}\nworktree_root = {:?}\nport_base = 3300\n",
+            r1.to_str().unwrap(), t.path().join("w1").to_str().unwrap(),
+            r2.to_str().unwrap(), t.path().join("w2").to_str().unwrap()
+        ))
+        .unwrap();
+        let hub = Hub::new(cfg, &t.path().join("state")).unwrap();
+        // two projects, none active: must name one
+        assert!(hub.ls(None).is_err());
+        assert_eq!(hub.focus().unwrap().project, None);
+        let a1 = hub
+            .create(Some("one"), "a", Side::Server, Origin::Raul)
+            .unwrap();
+        hub.use_(Some("one"), "a").unwrap();
+        assert_eq!(hub.active_project().as_deref(), Some("one"));
+        assert_eq!(hub.ls(None).unwrap().project, "one");
+        // switch to two: no worktree there yet -> no active worktree
+        let f = hub.set_active_project("two").unwrap();
+        assert_eq!(f.project.as_deref(), Some("two"));
+        assert!(f.active.is_none() && hub.where_().unwrap().is_none());
+        assert_eq!(hub.ls(None).unwrap().project, "two");
+        let b2 = hub.create(None, "b", Side::Server, Origin::Raul).unwrap();
+        assert_eq!(b2.worktree.project, "two");
+        hub.use_(None, "b").unwrap();
+        // back to one: its last active worktree comes back
+        let f = hub.set_active_project("one").unwrap();
+        assert_eq!(f.active.unwrap().worktree_id, a1.worktree.id);
+        let f = hub.set_active_project("two").unwrap();
+        assert_eq!(f.active.unwrap().worktree_id, b2.worktree.id);
+        assert!(hub.set_active_project("nope").is_err());
     }
 
     #[test]
@@ -1512,7 +1868,7 @@ mod tests {
             "git clone -q origin.git server && git clone -q origin.git wsl",
         );
         let cfg = Config::parse(&format!(
-            "wsl_host = \"local\"\n[projects.p]\nmax_worktrees = 4\n[projects.p.server]\nrepo_path = {s:?}\nworktree_root = {sw:?}\nport_base = 3200\nupdate = true\n[projects.p.wsl]\nrepo_path = {w:?}\nworktree_root = {ww:?}\nport_base = 3100\n",
+            "wsl_host = \"local\"\n[projects.p]\nmax_worktrees = 4\nserver_clone = \"normal\"\n[projects.p.server]\nrepo_path = {s:?}\nworktree_root = {sw:?}\nport_base = 3200\nupdate = true\n[projects.p.wsl]\nrepo_path = {w:?}\nworktree_root = {ww:?}\nport_base = 3100\n",
             s = root.join("server").to_str().unwrap(),
             sw = root.join("swt").to_str().unwrap(),
             w = root.join("wsl").to_str().unwrap(),

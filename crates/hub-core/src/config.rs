@@ -159,6 +159,11 @@ impl Limits {
 pub struct ProjectCfg {
     #[serde(default = "default_max")]
     pub max_worktrees: usize,
+    /// policy of the server-side clone: `readonly` (commits/push blocked by the
+    /// clone's guard, validation only — Yape) or `normal` (agents may commit and
+    /// push on the server — personal projects)
+    #[serde(default)]
+    pub server_clone: CloneMode,
     pub server: Option<SideCfg>,
     pub wsl: Option<SideCfg>,
 }
@@ -171,9 +176,14 @@ pub struct SideCfg {
     pub port_base: u16,
     #[serde(default)]
     pub node_modules: NodeModules,
-    /// commands run inside a new worktree after creation
+    /// gitignored files copied from the main checkout (`repo_path`) into each
+    /// new worktree when present there (e.g. `.env`); missing ones are skipped
     #[serde(default)]
-    pub setup: Vec<String>,
+    pub env_files: Vec<String>,
+    /// hook commands run inside a new worktree after node_modules + env files
+    /// (old name `setup`); placeholders {path} {repo} {port}. Failures are warnings.
+    #[serde(default, alias = "setup")]
+    pub post_create: Vec<String>,
     /// dev server command; placeholders {path} {port}
     pub dev_cmd: Option<String>,
     /// URL of the running dev server; placeholders {port}
@@ -208,6 +218,26 @@ pub struct SideCfg {
     pub watch_cmd: Option<String>,
 }
 
+/// Server clone policy (per project).
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CloneMode {
+    /// commits/push blocked on the server (push URL DISABLED + failing pre-commit hook)
+    #[default]
+    Readonly,
+    /// a normal checkout: the server may commit and push
+    Normal,
+}
+
+impl CloneMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CloneMode::Readonly => "readonly",
+            CloneMode::Normal => "normal",
+        }
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Check {
@@ -235,6 +265,15 @@ impl ProjectCfg {
     pub fn fill(t: &str, path: &str, port: Option<u16>) -> String {
         t.replace("{path}", path)
             .replace("{port}", &port.map(|p| p.to_string()).unwrap_or_default())
+    }
+
+    /// Sides that are configured.
+    pub fn sides(&self) -> Vec<Side> {
+        Side::ALL
+            .iter()
+            .copied()
+            .filter(|s| self.side(*s).is_some())
+            .collect()
     }
 
     pub fn side(&self, side: Side) -> Option<&SideCfg> {
@@ -269,6 +308,17 @@ impl Config {
     }
 
     pub fn project(&self, name: Option<&str>) -> Result<(&str, &ProjectCfg)> {
+        self.project_or(name, None)
+    }
+
+    /// Like [`Config::project`], falling back to `default` (the active project)
+    /// when no name is given and several projects exist.
+    pub fn project_or(
+        &self,
+        name: Option<&str>,
+        default: Option<&str>,
+    ) -> Result<(&str, &ProjectCfg)> {
+        let name = name.or(default.filter(|d| self.projects.contains_key(*d)));
         match name {
             Some(n) => self
                 .projects
@@ -279,7 +329,7 @@ impl Config {
                 let (k, v) = self.projects.iter().next().unwrap();
                 Ok((k.as_str(), v))
             }
-            None => bail!("several projects configured, pass --project"),
+            None => bail!("several projects configured and none is active: pass --project (or `hw project use <name>`)"),
         }
     }
 }
@@ -361,6 +411,27 @@ node_modules = "hardlink"
             "[projects.yape]\nmax_worktrees = 0\n[projects.yape.wsl]",
         );
         assert!(Config::parse(&s).is_err());
+    }
+
+    #[test]
+    fn policy_hooks_and_active_default() {
+        let s = format!("{OK}post_create = [\"cp -a {{repo}}/.husky/_ .husky/_\"]\nenv_files = [\".env\"]\n[projects.b]\nserver_clone = \"normal\"\n[projects.b.server]\nrepo_path = \"/r\"\nworktree_root = \"/w\"\nport_base = 3300\nsetup = [\"x\"]\n");
+        let c = Config::parse(&s).unwrap();
+        assert_eq!(c.projects["yape"].server_clone, CloneMode::Readonly);
+        assert_eq!(c.projects["b"].server_clone, CloneMode::Normal);
+        let w = c.projects["yape"].wsl.as_ref().unwrap();
+        assert_eq!(w.env_files, vec![".env"]);
+        assert_eq!(w.post_create.len(), 1);
+        // old `setup` key still parses
+        assert_eq!(
+            c.projects["b"].server.as_ref().unwrap().post_create,
+            vec!["x"]
+        );
+        assert!(c.project(None).is_err());
+        assert_eq!(c.project_or(None, Some("b")).unwrap().0, "b");
+        assert!(c.project_or(None, Some("gone")).is_err());
+        assert_eq!(c.project_or(Some("yape"), Some("b")).unwrap().0, "yape");
+        assert_eq!(c.projects["b"].sides(), vec![Side::Server]);
     }
 
     #[test]

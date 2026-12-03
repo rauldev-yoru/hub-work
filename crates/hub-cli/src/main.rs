@@ -225,6 +225,15 @@ fn main() -> Result<()> {
         }
         Cmd::Validate { sel } => {
             let r = hub.validate(p, &sel)?;
+            if r.status == "queued" {
+                print(j, &r, || {
+                    println!(
+                        "queued (report {}): heavy-job limit reached; hub-server starts it when a slot frees — check `hw report`",
+                        r.id
+                    )
+                })?;
+                return Ok(());
+            }
             print(j, &r, || print_report(&r))?;
             if r.status != "ok" {
                 std::process::exit(1);

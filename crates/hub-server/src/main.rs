@@ -8,14 +8,16 @@ use axum::{
 };
 use hub_core::{
     config::Config,
-    hub::Hub,
+    hub::{Hub, ValidateJob, ValidateStart},
     model::{Origin, Side},
+    monitor::{HookEnd, HookStart, ScanResult, SliceUsage},
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, Instant},
 };
 
 mod proxy;
@@ -156,10 +158,40 @@ async fn update(State(h): State<Shared>, Path((p, sel)): Path<(String, String)>)
     })
     .await
 }
-/// Registers a `running` report under the lock, then runs the checks on a
-/// blocking thread without holding the hub (they take minutes). Poll GET .../report.
+/// Runs a validation job on a blocking thread without holding the hub; when it
+/// ends, the next queued validation (if any) takes the freed slot.
+fn spawn_job(h: Shared, job: ValidateJob) {
+    let id = job.report_id;
+    std::thread::spawn(move || {
+        if let Err(e) = job.run() {
+            eprintln!("validate report {id}: {e:#}");
+        }
+        schedule(&h);
+    });
+}
+
+/// Start queued validations while heavy-job slots are free.
+fn schedule(h: &Shared) {
+    loop {
+        let next = match h.lock() {
+            Ok(hub) => hub.next_queued(),
+            Err(_) => return,
+        };
+        match next {
+            Ok(Some(job)) => spawn_job(h.clone(), job),
+            Ok(None) => return,
+            Err(e) => {
+                eprintln!("scheduler: {e:#}");
+                return;
+            }
+        }
+    }
+}
+
+/// Registers the report under the lock (running, or queued when the heavy-job
+/// limit is reached), then runs the checks without holding the hub. Poll GET .../report.
 async fn validate(State(h): State<Shared>, Path((p, sel)): Path<(String, String)>) -> ApiResult {
-    let job = {
+    let st = {
         let hub = h.clone();
         tokio::task::spawn_blocking(move || {
             let h = hub
@@ -169,13 +201,143 @@ async fn validate(State(h): State<Shared>, Path((p, sel)): Path<(String, String)
         })
         .await??
     };
-    let id = job.report_id;
-    tokio::task::spawn_blocking(move || {
-        if let Err(e) = job.run() {
-            eprintln!("validate report {id}: {e:#}");
+    match st {
+        ValidateStart::Run(job) => {
+            let id = job.report_id;
+            spawn_job(h, *job);
+            Ok(Json(json!({ "report_id": id, "status": "running" })))
         }
-    });
-    Ok(Json(json!({ "report_id": id, "status": "running" })))
+        ValidateStart::Queued {
+            report_id,
+            position,
+        } => Ok(Json(
+            json!({ "report_id": report_id, "status": "queued", "queue_position": position }),
+        )),
+    }
+}
+
+// ── activity monitor ────────────────────────────────────────────────────────
+
+#[derive(Default)]
+struct Mon {
+    last_scan: Option<Instant>,
+    last_get: Option<Instant>,
+    scanned_at: Option<i64>,
+    wsl_offline_until: Option<Instant>,
+    offline: Vec<Side>,
+    slices: Vec<SliceUsage>,
+    cpu_prev: Vec<(Side, Instant, u64)>,
+}
+
+fn mon() -> &'static Mutex<Mon> {
+    static M: OnceLock<Mutex<Mon>> = OnceLock::new();
+    M.get_or_init(Default::default)
+}
+
+/// Scan both sides (outside the hub lock) and merge. Throttled to `min_gap`.
+fn scan(h: &Shared, min_gap: Duration) -> anyhow::Result<()> {
+    let skip_wsl = {
+        let mut m = mon().lock().map_err(|_| anyhow::anyhow!("mon poisoned"))?;
+        if m.last_scan.is_some_and(|t| t.elapsed() < min_gap) {
+            return Ok(());
+        }
+        m.last_scan = Some(Instant::now());
+        m.wsl_offline_until.is_some_and(|t| Instant::now() < t)
+    };
+    let plan = {
+        let hub = h.lock().map_err(|_| anyhow::anyhow!("hub lock poisoned"))?;
+        hub.scan_plan()?
+    };
+    let plan = if skip_wsl {
+        plan.without(Side::Wsl)
+    } else {
+        plan
+    };
+    let res: ScanResult = plan.run();
+    {
+        let hub = h.lock().map_err(|_| anyhow::anyhow!("hub lock poisoned"))?;
+        hub.apply_scan(&res)?;
+    }
+    let mut m = mon().lock().map_err(|_| anyhow::anyhow!("mon poisoned"))?;
+    m.scanned_at = Some(hub_core::state::now());
+    let mut offline: Vec<Side> = vec![];
+    let mut slices = vec![];
+    for s in res.sides {
+        if s.offline {
+            offline.push(s.side);
+            if s.side == Side::Wsl {
+                m.wsl_offline_until = Some(Instant::now() + Duration::from_secs(60));
+            }
+            continue;
+        }
+        if let Some(mut u) = s.slice {
+            let now = Instant::now();
+            if let Some(cur) = u.cpu_usage_nsec {
+                if let Some((_, t, prev)) = m.cpu_prev.iter().find(|(sd, _, _)| *sd == s.side) {
+                    let dt = now.duration_since(*t).as_nanos() as f64;
+                    if dt > 0.0 && cur >= *prev {
+                        u.cpu_percent = Some((cur - prev) as f64 / dt * 100.0);
+                    }
+                }
+                m.cpu_prev.retain(|(sd, _, _)| *sd != s.side);
+                m.cpu_prev.push((s.side, now, cur));
+            }
+            slices.push(u);
+        }
+    }
+    if skip_wsl {
+        offline.push(Side::Wsl);
+    }
+    m.offline = offline;
+    m.slices = slices;
+    Ok(())
+}
+
+async fn activity(State(h): State<Shared>) -> ApiResult {
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        mon()
+            .lock()
+            .map_err(|_| anyhow::anyhow!("mon poisoned"))?
+            .last_get = Some(Instant::now());
+        if let Err(e) = scan(&h, Duration::from_secs(4)) {
+            eprintln!("scan: {e:#}");
+        }
+        let mut snap = {
+            let hub = h.lock().map_err(|_| anyhow::anyhow!("hub lock poisoned"))?;
+            hub.activity_snapshot()?
+        };
+        let m = mon().lock().map_err(|_| anyhow::anyhow!("mon poisoned"))?;
+        snap.offline = m.offline.clone();
+        snap.slices = m.slices.clone();
+        snap.scanned_at = m.scanned_at;
+        Ok(serde_json::to_value(snap)?)
+    })
+    .await??;
+    Ok(Json(v))
+}
+
+async fn activity_roots(State(h): State<Shared>) -> ApiResult {
+    blocking(h, |h| {
+        Ok(json!({ "wsl_host": h.cfg.wsl_host, "roots": h.roots()? }))
+    })
+    .await
+}
+async fn hook_start(State(h): State<Shared>, Json(r): Json<HookStart>) -> ApiResult {
+    blocking(h, move |h| h.hook_start(r).map(|id| json!({ "id": id }))).await
+}
+async fn hook_end(State(h): State<Shared>, Json(r): Json<HookEnd>) -> ApiResult {
+    blocking(h, move |h| h.hook_end(r).map(|ok| json!({ "ok": ok }))).await
+}
+async fn report_log(
+    State(h): State<Shared>,
+    Path(id): Path<i64>,
+    Query(q): Query<LogQuery>,
+) -> ApiResult {
+    blocking(h, move |h| {
+        h.report_log(id, q.lines.min(2000))
+            .map(|l| json!({ "log": l }))
+    })
+    .await
 }
 async fn report(State(h): State<Shared>, Path((p, sel)): Path<(String, String)>) -> ApiResult {
     blocking(h, move |h| h.report(Some(&p), &sel)).await
@@ -184,7 +346,7 @@ async fn active(State(h): State<Shared>) -> ApiResult {
     blocking(h, |h| h.where_()).await
 }
 
-pub fn router(hub: Hub) -> Router {
+pub fn router(hub: Shared) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/projects", get(projects))
@@ -206,7 +368,12 @@ pub fn router(hub: Hub) -> Router {
         .route("/api/projects/{p}/worktrees/{sel}/update", post(update))
         .route("/api/projects/{p}/worktrees/{sel}/validate", post(validate))
         .route("/api/projects/{p}/worktrees/{sel}/report", get(report))
-        .with_state(Arc::new(Mutex::new(hub)))
+        .route("/api/activity", get(activity))
+        .route("/api/activity/roots", get(activity_roots))
+        .route("/api/activity/hook/start", post(hook_start))
+        .route("/api/activity/hook/end", post(hook_end))
+        .route("/api/activity/reports/{id}/log", get(report_log))
+        .with_state(hub)
         .merge(proxy::router(&proxy::upstream_from_env()))
         .fallback_service(tower_http::services::ServeDir::new(web_dir()).fallback(
             tower_http::services::ServeFile::new(web_dir().join("index.html")),
@@ -238,7 +405,32 @@ async fn main() -> anyhow::Result<()> {
     if n > 0 {
         eprintln!("marked {n} unfinished validation(s) as interrupted");
     }
-    let app = router(hub);
+    let shared: Shared = Arc::new(Mutex::new(hub));
+    // queued validations survive restarts: start them as slots allow
+    {
+        let h = shared.clone();
+        tokio::task::spawn_blocking(move || loop {
+            schedule(&h);
+            std::thread::sleep(Duration::from_secs(5));
+        });
+    }
+    // process scanner: every 5s while the web is watching, every 30s otherwise
+    {
+        let h = shared.clone();
+        tokio::task::spawn_blocking(move || loop {
+            let watched = mon()
+                .lock()
+                .ok()
+                .and_then(|m| m.last_get)
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(60));
+            let gap = if watched { 5 } else { 30 };
+            if let Err(e) = scan(&h, Duration::from_secs(gap - 1)) {
+                eprintln!("scan: {e:#}");
+            }
+            std::thread::sleep(Duration::from_secs(gap));
+        });
+    }
+    let app = router(shared);
     let l = tokio::net::TcpListener::bind(&addr).await?;
     eprintln!("hub-server listening on http://{addr}");
     axum::serve(l, app)

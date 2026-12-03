@@ -133,7 +133,7 @@ pub struct CheckResult {
     pub tail: String,
 }
 
-/// status: running | ok | fail | interrupted
+/// status: queued | running | ok | fail | interrupted
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Report {
     pub id: i64,
@@ -143,4 +143,37 @@ pub struct Report {
     pub started_at: i64,
     pub finished_at: Option<i64>,
     pub checks: Vec<CheckResult>,
+    /// check being executed right now (running only)
+    #[serde(default)]
+    pub current: Option<String>,
+    #[serde(default)]
+    pub current_started: Option<i64>,
+    #[serde(default)]
+    pub queued_at: Option<i64>,
+    /// 1-based FIFO position while `queued`
+    #[serde(default)]
+    pub queue_position: Option<usize>,
+}
+
+/// A tsc/lint/test/build run seen inside a known worktree.
+/// source: hook (Hermes plugin) | scan (process scanner); status: running | done | lost
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Activity {
+    pub id: i64,
+    pub key: String,
+    pub worktree_id: i64,
+    pub kind: String,
+    pub source: String,
+    pub who: Option<String>,
+    pub command: String,
+    pub background: bool,
+    pub started_at: i64,
+    pub last_seen: i64,
+    pub finished_at: Option<i64>,
+    pub exit_code: Option<i32>,
+    pub status: String,
+    pub tail: Option<String>,
+    /// moved into the hub's resource slice by the scanner
+    #[serde(default)]
+    pub contained: bool,
 }

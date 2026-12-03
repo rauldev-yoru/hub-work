@@ -17,8 +17,106 @@ pub struct Config {
     /// shell lines prepended to every local (server) script
     #[serde(default)]
     pub server_prelude: Vec<String>,
+    /// heavy jobs (validations + hub-started dev servers) allowed at once;
+    /// extra validations wait in a FIFO queue, extra dev starts are refused
+    #[serde(default = "default_heavy")]
+    pub max_heavy_jobs: usize,
     #[serde(default)]
     pub projects: BTreeMap<String, ProjectCfg>,
+}
+
+/// Resource containment for heavy jobs of one side (systemd user scopes under
+/// `slice`). Empty strings / None = not set. WSL: memory only (no cpu delegation).
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Limits {
+    #[serde(default = "default_slice")]
+    pub slice: String,
+    /// per job
+    pub memory_high: Option<String>,
+    pub memory_max: Option<String>,
+    pub cpu_quota: Option<String>,
+    pub io_weight: Option<u32>,
+    #[serde(default = "default_nice")]
+    pub nice: i32,
+    /// whole slice (sum of every heavy job)
+    pub slice_memory_max: Option<String>,
+    pub slice_memory_high: Option<String>,
+    pub slice_cpu_quota: Option<String>,
+}
+
+fn default_slice() -> String {
+    "hub-heavy.slice".into()
+}
+fn default_nice() -> i32 {
+    10
+}
+fn default_heavy() -> usize {
+    2
+}
+
+impl Limits {
+    fn props(pairs: &[(&str, Option<String>)]) -> String {
+        pairs
+            .iter()
+            .filter_map(|(k, v)| {
+                v.as_ref()
+                    .filter(|v| !v.is_empty())
+                    .map(|v| format!(" -p {k}={v}"))
+            })
+            .collect()
+    }
+
+    /// Shell prefix that runs a command inside a transient scope of the slice.
+    /// Falls back to plain `nice` when systemd-run is unusable on that side.
+    pub fn prefix(&self) -> String {
+        let p = Self::props(&[
+            ("MemoryHigh", self.memory_high.clone()),
+            ("MemoryMax", self.memory_max.clone()),
+            ("CPUQuota", self.cpu_quota.clone()),
+            ("IOWeight", self.io_weight.map(|w| w.to_string())),
+        ]);
+        format!(
+            "systemd-run --user --scope --quiet --collect --slice={s}{p} nice -n {n}",
+            s = self.slice,
+            n = self.nice
+        )
+    }
+
+    /// Idempotent `set-property --runtime` for the slice-wide caps (may be empty).
+    pub fn slice_setup(&self) -> String {
+        let p: Vec<String> = [
+            ("MemoryMax", &self.slice_memory_max),
+            ("MemoryHigh", &self.slice_memory_high),
+            ("CPUQuota", &self.slice_cpu_quota),
+        ]
+        .iter()
+        .filter_map(|(k, v)| {
+            v.as_ref()
+                .filter(|v| !v.is_empty())
+                .map(|v| format!("{k}={v}"))
+        })
+        .collect();
+        if p.is_empty() {
+            return String::new();
+        }
+        format!(
+            "systemctl --user set-property --runtime {} {} >/dev/null 2>&1 || true",
+            self.slice,
+            p.join(" ")
+        )
+    }
+
+    /// Wrap `bash -c <cmd>`: scope when systemd-run works, else nice only.
+    pub fn wrap(&self, cmd: &str) -> String {
+        let c = crate::exec::q(cmd);
+        format!(
+            "{setup}; if systemd-run --user --scope --quiet --collect true >/dev/null 2>&1; then {pre} bash -c {c}; else nice -n {n} bash -c {c}; fi",
+            setup = if self.slice_setup().is_empty() { "true".into() } else { self.slice_setup() },
+            pre = self.prefix(),
+            n = self.nice
+        )
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -53,6 +151,12 @@ pub struct SideCfg {
     /// named checks run by `validate` inside the worktree, in order
     #[serde(default)]
     pub validate: Vec<Check>,
+    /// containment for hub-run heavy jobs on this side
+    pub limits: Option<Limits>,
+    /// move external heavy processes (agents, manual runs) found by the
+    /// scanner into the slice (only processes of this user's systemd tree)
+    #[serde(default)]
+    pub contain_external: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
@@ -95,6 +199,9 @@ impl ProjectCfg {
 impl Config {
     pub fn parse(s: &str) -> Result<Self> {
         let cfg: Config = toml::from_str(s).context("invalid config")?;
+        if cfg.max_heavy_jobs == 0 {
+            bail!("max_heavy_jobs must be >= 1");
+        }
         for (name, p) in &cfg.projects {
             if p.max_worktrees == 0 {
                 bail!("project '{name}': max_worktrees must be >= 1");
@@ -165,6 +272,22 @@ node_modules = "hardlink"
             .unwrap()
             .validate
             .is_empty());
+    }
+
+    #[test]
+    fn limits_build_scope_prefix() {
+        let s = format!("max_heavy_jobs = 3\n{OK}limits = {{ memory_high = \"6G\", memory_max = \"8G\", cpu_quota = \"600%\", io_weight = 50, slice_memory_max = \"12G\" }}\ncontain_external = true\n");
+        let c = Config::parse(&s).unwrap();
+        assert_eq!(c.max_heavy_jobs, 3);
+        let w = c.projects["yape"].wsl.as_ref().unwrap();
+        assert!(w.contain_external);
+        let l = w.limits.as_ref().unwrap();
+        assert_eq!(
+            l.prefix(),
+            "systemd-run --user --scope --quiet --collect --slice=hub-heavy.slice -p MemoryHigh=6G -p MemoryMax=8G -p CPUQuota=600% -p IOWeight=50 nice -n 10"
+        );
+        assert!(l.slice_setup().contains("hub-heavy.slice MemoryMax=12G"));
+        assert_eq!(Config::parse(OK).unwrap().max_heavy_jobs, 2);
     }
 
     #[test]

@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::path::Path;
 
-use crate::model::{CheckResult, Origin, Report, Side, Worktree};
+use crate::model::{Activity, CheckResult, Origin, Report, Side, Worktree};
 
 pub struct State {
     conn: Connection,
@@ -45,9 +45,34 @@ CREATE TABLE IF NOT EXISTS reports (
   checks TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS reports_wt ON reports(worktree_id, id);
+CREATE TABLE IF NOT EXISTS activities (
+  id INTEGER PRIMARY KEY,
+  key TEXT NOT NULL UNIQUE,
+  worktree_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  source TEXT NOT NULL,
+  who TEXT,
+  command TEXT NOT NULL,
+  background INTEGER NOT NULL DEFAULT 0,
+  started_at INTEGER NOT NULL,
+  last_seen INTEGER NOT NULL,
+  finished_at INTEGER,
+  exit_code INTEGER,
+  status TEXT NOT NULL,
+  tail TEXT
+);
+CREATE INDEX IF NOT EXISTS activities_status ON activities(status, id);
 ";
 
-fn now() -> i64 {
+/// Columns added after the first release (ALTER is idempotent via the error check).
+const MIGRATIONS: &[&str] = &[
+    "ALTER TABLE reports ADD COLUMN current TEXT",
+    "ALTER TABLE reports ADD COLUMN current_started INTEGER",
+    "ALTER TABLE reports ADD COLUMN queued_at INTEGER",
+    "ALTER TABLE activities ADD COLUMN contained INTEGER NOT NULL DEFAULT 0",
+];
+
+pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -80,7 +105,42 @@ fn report_row(r: &Row) -> rusqlite::Result<Report> {
         started_at: r.get("started_at")?,
         finished_at: r.get("finished_at")?,
         checks: serde_json::from_str::<Vec<CheckResult>>(&checks).unwrap_or_default(),
+        current: r.get("current")?,
+        current_started: r.get("current_started")?,
+        queued_at: r.get("queued_at")?,
+        queue_position: None,
     })
+}
+
+fn activity_row(r: &Row) -> rusqlite::Result<Activity> {
+    Ok(Activity {
+        id: r.get("id")?,
+        key: r.get("key")?,
+        worktree_id: r.get("worktree_id")?,
+        kind: r.get("kind")?,
+        source: r.get("source")?,
+        who: r.get("who")?,
+        command: r.get("command")?,
+        background: r.get::<_, i64>("background")? != 0,
+        started_at: r.get("started_at")?,
+        last_seen: r.get("last_seen")?,
+        finished_at: r.get("finished_at")?,
+        exit_code: r.get("exit_code")?,
+        status: r.get("status")?,
+        tail: r.get("tail")?,
+        contained: r.get::<_, i64>("contained")? != 0,
+    })
+}
+
+pub struct NewActivity<'a> {
+    pub key: &'a str,
+    pub worktree_id: i64,
+    pub kind: &'a str,
+    pub source: &'a str,
+    pub who: Option<&'a str>,
+    pub command: &'a str,
+    pub background: bool,
+    pub started_at: i64,
 }
 
 /// A `running` report older than this is treated as dead (process gone).
@@ -99,7 +159,15 @@ impl State {
     }
 
     fn init(conn: Connection) -> Result<Self> {
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
+        for m in MIGRATIONS {
+            if let Err(e) = conn.execute(m, []) {
+                if !e.to_string().contains("duplicate column") {
+                    return Err(e.into());
+                }
+            }
+        }
         Ok(Self { conn })
     }
 
@@ -240,6 +308,194 @@ impl State {
         }))
     }
 
+    /// Put a validation in the FIFO queue (heavy-job limit reached).
+    pub fn report_queue(&self, worktree_id: i64, head: Option<&str>) -> Result<i64> {
+        let t = now();
+        self.conn.execute(
+            "INSERT INTO reports (worktree_id, status, head, started_at, queued_at) VALUES (?1, 'queued', ?2, ?3, ?3)",
+            params![worktree_id, head, t],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Queued reports, oldest first.
+    pub fn queued(&self) -> Result<Vec<Report>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT * FROM reports WHERE status='queued' ORDER BY id")?;
+        let mut v: Vec<Report> = st
+            .query_map([], report_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        for (i, r) in v.iter_mut().enumerate() {
+            r.queue_position = Some(i + 1);
+        }
+        Ok(v)
+    }
+
+    /// Reports currently running (not stale).
+    pub fn running_reports(&self) -> Result<Vec<Report>> {
+        let mut st = self.conn.prepare(
+            "SELECT * FROM reports WHERE status='running' AND started_at > ?1 ORDER BY id",
+        )?;
+        let v = st
+            .query_map([now() - STALE_SECS], report_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// queued → running; false if it was no longer queued (cancelled / taken).
+    pub fn report_promote(&self, id: i64) -> Result<bool> {
+        Ok(self.conn.execute(
+            "UPDATE reports SET status='running', started_at=?2 WHERE id=?1 AND status='queued'",
+            params![id, now()],
+        )? == 1)
+    }
+
+    pub fn report_current(&self, id: i64, check: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE reports SET current=?2, current_started=?3 WHERE id=?1",
+            params![id, check, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Mean duration (ms) of each check name over the last finished reports of
+    /// worktrees of `project` (newest 20 samples per check).
+    pub fn check_history(&self, project: &str) -> Result<std::collections::HashMap<String, u64>> {
+        let mut st = self.conn.prepare(
+            "SELECT r.checks FROM reports r JOIN worktrees w ON w.id = r.worktree_id
+             WHERE w.project=?1 AND r.status IN ('ok','fail') ORDER BY r.id DESC LIMIT 50",
+        )?;
+        let rows: Vec<String> = st
+            .query_map([project], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut acc: std::collections::HashMap<String, Vec<u64>> = Default::default();
+        for js in rows {
+            for c in serde_json::from_str::<Vec<CheckResult>>(&js).unwrap_or_default() {
+                let e = acc.entry(c.name).or_default();
+                if e.len() < 20 {
+                    e.push(c.duration_ms);
+                }
+            }
+        }
+        // finished activities of the same kind count too
+        let mut st = self.conn.prepare(
+            "SELECT a.kind, (a.finished_at - a.started_at) * 1000 FROM activities a JOIN worktrees w ON w.id = a.worktree_id
+             WHERE w.project=?1 AND a.status='done' AND a.finished_at IS NOT NULL ORDER BY a.id DESC LIMIT 100",
+        )?;
+        let rows: Vec<(String, i64)> = st
+            .query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (k, ms) in rows {
+            let e = acc.entry(k).or_default();
+            if e.len() < 20 && ms > 0 {
+                e.push(ms as u64);
+            }
+        }
+        Ok(acc
+            .into_iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(k, v)| {
+                let n = v.len() as u64;
+                (k, v.into_iter().sum::<u64>() / n)
+            })
+            .collect())
+    }
+
+    /// Insert (or refresh last_seen of) an activity. Returns its id.
+    pub fn activity_upsert(&self, a: NewActivity) -> Result<i64> {
+        let t = now();
+        self.conn.execute(
+            "INSERT INTO activities (key, worktree_id, kind, source, who, command, background, started_at, last_seen, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'running')
+             ON CONFLICT(key) DO UPDATE SET last_seen=excluded.last_seen",
+            params![a.key, a.worktree_id, a.kind, a.source, a.who, a.command, a.background as i64, a.started_at, t],
+        )?;
+        Ok(self
+            .conn
+            .query_row("SELECT id FROM activities WHERE key=?1", [a.key], |r| {
+                r.get(0)
+            })?)
+    }
+
+    pub fn activity_touch(&self, id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE activities SET last_seen=?2 WHERE id=?1",
+            params![id, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Finish a running activity. `status`: done | lost.
+    pub fn activity_finish(
+        &self,
+        id: i64,
+        status: &str,
+        exit_code: Option<i32>,
+        tail: Option<&str>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE activities SET status=?2, exit_code=?3, tail=COALESCE(?4, tail), finished_at=?5 WHERE id=?1 AND status='running'",
+            params![id, status, exit_code, tail, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Mark a hook activity as backgrounded (the tool call returned, the process lives on).
+    pub fn activity_background(&self, id: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE activities SET background=1, last_seen=?2 WHERE id=?1",
+            params![id, now()],
+        )?;
+        Ok(())
+    }
+
+    pub fn activity_contained(&self, id: i64, contained: bool) -> Result<()> {
+        self.conn.execute(
+            "UPDATE activities SET contained=?2 WHERE id=?1",
+            params![id, contained as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn activity_by_key(&self, key: &str) -> Result<Option<Activity>> {
+        Ok(self
+            .conn
+            .query_row("SELECT * FROM activities WHERE key=?1", [key], activity_row)
+            .optional()?)
+    }
+
+    pub fn activities_running(&self) -> Result<Vec<Activity>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT * FROM activities WHERE status='running' ORDER BY id")?;
+        let v = st
+            .query_map([], activity_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    pub fn activities_recent(&self, limit: usize) -> Result<Vec<Activity>> {
+        let mut st = self.conn.prepare(
+            "SELECT * FROM activities WHERE status!='running' ORDER BY finished_at DESC, id DESC LIMIT ?1",
+        )?;
+        let v = st
+            .query_map([limit as i64], activity_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// Recently finished reports (for the activity feed).
+    pub fn reports_recent(&self, limit: usize) -> Result<Vec<Report>> {
+        let mut st = self.conn.prepare(
+            "SELECT * FROM reports WHERE status NOT IN ('running','queued') ORDER BY finished_at DESC, id DESC LIMIT ?1",
+        )?;
+        let v = st
+            .query_map([limit as i64], report_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
     /// Mark every `running` report as interrupted (the server restarted mid-run).
     pub fn interrupt_running(&self) -> Result<usize> {
         Ok(self.conn.execute(
@@ -330,6 +586,52 @@ mod tests {
         assert_eq!(s.interrupt_running().unwrap(), 1);
         assert_eq!(s.last_report(1).unwrap().unwrap().id, id2);
         assert_eq!(s.last_report(1).unwrap().unwrap().status, "interrupted");
+    }
+
+    #[test]
+    fn queue_is_fifo_and_promotes_once() {
+        let s = State::memory().unwrap();
+        let a = s.report_queue(1, None).unwrap();
+        let b = s.report_queue(2, None).unwrap();
+        let q = s.queued().unwrap();
+        assert_eq!(
+            q.iter()
+                .map(|r| (r.id, r.queue_position))
+                .collect::<Vec<_>>(),
+            vec![(a, Some(1)), (b, Some(2))]
+        );
+        assert!(s.report_promote(a).unwrap());
+        assert!(!s.report_promote(a).unwrap());
+        assert_eq!(s.running_reports().unwrap().len(), 1);
+        assert_eq!(s.queued().unwrap()[0].queue_position, Some(1));
+        // a restart only interrupts running ones; the queue survives
+        s.interrupt_running().unwrap();
+        assert_eq!(s.queued().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn activities_lifecycle_and_history() {
+        let s = State::memory().unwrap();
+        let w = s.insert(nw("/a", true, Some(1))).unwrap();
+        let na = |key| NewActivity {
+            key,
+            worktree_id: w,
+            kind: "tsc",
+            source: "hook",
+            who: Some("agent"),
+            command: "npx tsc",
+            background: false,
+            started_at: now() - 30,
+        };
+        let id = s.activity_upsert(na("k1")).unwrap();
+        assert_eq!(s.activity_upsert(na("k1")).unwrap(), id); // idempotent
+        assert_eq!(s.activities_running().unwrap().len(), 1);
+        s.activity_finish(id, "done", Some(0), Some("ok")).unwrap();
+        assert!(s.activities_running().unwrap().is_empty());
+        let r = &s.activities_recent(5).unwrap()[0];
+        assert_eq!((r.exit_code, r.tail.as_deref()), (Some(0), Some("ok")));
+        let h = s.check_history("p").unwrap();
+        assert!((29_000..=31_000).contains(&h["tsc"]), "{h:?}");
     }
 
     #[test]

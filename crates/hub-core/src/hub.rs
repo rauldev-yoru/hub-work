@@ -2,7 +2,7 @@ use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-use crate::config::{Check, Config, NodeModules, ProjectCfg};
+use crate::config::{Check, Config, Limits, NodeModules, ProjectCfg};
 use crate::exec::{qp, Exec, ExecError, LocalExec, SshExec};
 use crate::git;
 use crate::model::{
@@ -376,6 +376,14 @@ impl Hub {
             .as_ref()
             .context("no dev_cmd configured for this side")?;
         let cmd = ProjectCfg::fill(cmd, &w.path, w.port);
+        let cmd = match &sc.limits {
+            Some(l) => l.wrap(&cmd),
+            None => cmd,
+        };
+        let (n, max) = (self.heavy_running()?, self.cfg.max_heavy_jobs);
+        if n >= max {
+            bail!("límite de trabajos pesados alcanzado ({n}/{max}): espera a que termine una validación o para otro dev server");
+        }
         let port = w.port.unwrap_or(0);
         let ex = self.exec(w.side);
         let busy = git_out(&*ex, &format!("ss -ltnH 'sport = :{port}' | wc -l"))?;
@@ -468,18 +476,43 @@ pub struct ValidateJob {
     exec: Box<dyn Exec>,
     path: String,
     checks: Vec<Check>,
+    limits: Option<Limits>,
+    log: String,
+}
+
+/// Outcome of asking for a validation: started now, or waiting for a heavy-job slot.
+pub enum ValidateStart {
+    Run(Box<ValidateJob>),
+    Queued { report_id: i64, position: usize },
+}
+
+/// Live output file of a report on its side (shell expression).
+fn run_log(side: Side, state_dir: &Path, report_id: i64) -> String {
+    match side {
+        Side::Server => qp(&state_dir
+            .join(format!("runs/{report_id}.log"))
+            .to_string_lossy()),
+        Side::Wsl => format!("\"$HOME/.local/state/hub-work/runs/{report_id}.log\""),
+    }
 }
 
 impl ValidateJob {
     pub fn run(self) -> Result<Report> {
         let st = State::open(&self.db)?;
         let mut done: Vec<CheckResult> = vec![];
+        let f = &self.log;
         for c in &self.checks {
+            st.report_current(self.report_id, &c.name)?;
             let t = std::time::Instant::now();
+            let inner = match &self.limits {
+                Some(l) => l.wrap(&c.cmd),
+                None => c.cmd.clone(),
+            };
             let script = format!(
-                "cd {p} || exit 97; export NO_COLOR=1 FORCE_COLOR=0 CI=1; {{ timeout {CHECK_TIMEOUT} bash -c {c}; }} 2>&1 | tail -n {TAIL_LINES}; exit ${{PIPESTATUS[0]}}",
+                "mkdir -p \"$(dirname {f})\"; echo \"== {n} ==\" >> {f}; cd {p} || exit 97; export NO_COLOR=1 FORCE_COLOR=0 CI=1; {{ timeout {CHECK_TIMEOUT} bash -c {c}; }} 2>&1 | tee -a {f} | tail -n {TAIL_LINES}; exit ${{PIPESTATUS[0]}}",
+                n = c.name.replace(['"', '$', '`', '\\'], ""),
                 p = qp(&self.path),
-                c = crate::exec::q(&c.cmd)
+                c = crate::exec::q(&inner)
             );
             let (code, tail) = match self.exec.sh(&script) {
                 Ok(o) => (o.code, format!("{}{}", o.stdout, o.stderr)),
@@ -506,16 +539,22 @@ impl ValidateJob {
 }
 
 impl Hub {
-    /// Register a `running` report and return the job that fills it.
-    /// Refuses while another run of the same worktree is still going.
-    pub fn validate_start(&self, project: Option<&str>, sel: &str) -> Result<ValidateJob> {
+    /// Register a validation: `running` with its job when a heavy-job slot is
+    /// free, otherwise `queued` (FIFO; the server's scheduler starts it later).
+    /// Refuses while another run of the same worktree is running or queued.
+    pub fn validate_start(&self, project: Option<&str>, sel: &str) -> Result<ValidateStart> {
         let (w, sc) = self.side_wt(project, sel)?;
         if sc.validate.is_empty() {
             bail!("no `validate` checks configured for the {} side", w.side);
         }
         if let Some(r) = self.state.last_report(w.id)? {
-            if r.status == "running" {
-                bail!("#{} is already being validated (report {})", w.id, r.id);
+            if r.status == "running" || r.status == "queued" {
+                bail!(
+                    "#{} is already being validated (report {}, {})",
+                    w.id,
+                    r.id,
+                    r.status
+                );
             }
         }
         let ex = self.exec(w.side);
@@ -524,19 +563,90 @@ impl Hub {
             &format!("git -C {} rev-parse --short HEAD", qp(&w.path)),
         )
         .with_context(|| format!("#{} not usable at {}", w.id, w.path))?;
+        if self.heavy_running()? >= self.cfg.max_heavy_jobs {
+            let report_id = self.state.report_queue(w.id, Some(head.trim()))?;
+            let position = self.state.queued()?.len();
+            return Ok(ValidateStart::Queued {
+                report_id,
+                position,
+            });
+        }
         let report_id = self.state.report_start(w.id, Some(head.trim()))?;
-        Ok(ValidateJob {
-            report_id,
-            db: self.state_dir.join("hub.db"),
-            exec: ex,
-            path: w.path,
-            checks: sc.validate,
-        })
+        Ok(ValidateStart::Run(Box::new(self.job(report_id, w, sc))))
     }
 
-    /// Run every configured check synchronously and return the stored report.
+    fn job(&self, report_id: i64, w: Worktree, sc: crate::config::SideCfg) -> ValidateJob {
+        ValidateJob {
+            report_id,
+            db: self.state_dir.join("hub.db"),
+            exec: self.exec(w.side),
+            log: run_log(w.side, &self.state_dir, report_id),
+            path: w.path,
+            checks: sc.validate,
+            limits: sc.limits,
+        }
+    }
+
+    /// Heavy jobs in flight: running validations + hub dev servers alive on the server.
+    pub fn heavy_running(&self) -> Result<usize> {
+        let mut n = self.state.running_reports()?.len();
+        if let Ok(rd) = std::fs::read_dir(self.state_dir.join("dev")) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.extension().is_some_and(|x| x == "pid") {
+                    let pid = std::fs::read_to_string(&p).unwrap_or_default();
+                    let pid = pid.trim();
+                    if !pid.is_empty() && Path::new(&format!("/proc/{pid}")).exists() {
+                        n += 1;
+                    }
+                }
+            }
+        }
+        Ok(n)
+    }
+
+    /// Promote the oldest queued validation if a slot is free (scheduler tick).
+    pub fn next_queued(&self) -> Result<Option<ValidateJob>> {
+        if self.heavy_running()? >= self.cfg.max_heavy_jobs {
+            return Ok(None);
+        }
+        for r in self.state.queued()? {
+            let found = self.state.get(r.worktree_id)?.and_then(|w| {
+                let sc = self.cfg.projects.get(&w.project)?.side(w.side)?.clone();
+                Some((w, sc))
+            });
+            let Some((w, sc)) = found else {
+                self.state.report_update(r.id, "interrupted", &[])?;
+                continue;
+            };
+            if self.state.report_promote(r.id)? {
+                return Ok(Some(self.job(r.id, w, sc)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Run every configured check synchronously (or queue) and return the stored report.
     pub fn validate(&self, project: Option<&str>, sel: &str) -> Result<Report> {
-        self.validate_start(project, sel)?.run()
+        match self.validate_start(project, sel)? {
+            ValidateStart::Run(j) => j.run(),
+            ValidateStart::Queued { report_id, .. } => {
+                self.state.report(report_id)?.context("report vanished")
+            }
+        }
+    }
+
+    /// Last lines of a report's live output (validations run by the hub).
+    pub fn report_log(&self, report_id: i64, lines: usize) -> Result<String> {
+        let r = self.state.report(report_id)?.context("no such report")?;
+        let w = self.state.get(r.worktree_id)?.context("worktree gone")?;
+        git_out(
+            &*self.exec(w.side),
+            &format!(
+                "tail -n {lines} {} 2>/dev/null || true",
+                run_log(w.side, &self.state_dir, report_id)
+            ),
+        )
     }
 
     pub fn report(&self, project: Option<&str>, sel: &str) -> Result<Option<Report>> {
@@ -658,7 +768,9 @@ mod tests {
             .unwrap()
             .worktree;
         assert!(f.hub.report(None, "a").unwrap().is_none());
-        let job = f.hub.validate_start(None, "a").unwrap();
+        let ValidateStart::Run(job) = f.hub.validate_start(None, "a").unwrap() else {
+            panic!("expected a free slot")
+        };
         // a second run is refused while the first one is pending
         assert!(
             format!("{:#}", f.hub.validate_start(None, "a").err().unwrap()).contains("already")
@@ -678,6 +790,45 @@ mod tests {
         assert!(l.worktrees[0].can_validate);
         assert_eq!(l.worktrees[0].report.as_ref().unwrap().id, r.id);
         assert_eq!(f.hub.report(None, "a").unwrap().unwrap().status, "fail");
+    }
+
+    #[test]
+    fn validate_queues_when_heavy_slots_are_full() {
+        let mut f = fx_with(
+            3,
+            "validate = [{ name = \"t\", cmd = \"cat /dev/null > /dev/null\" }]",
+        );
+        f.hub.cfg.max_heavy_jobs = 1;
+        for b in ["a", "b", "c"] {
+            f.hub.create(None, b, Side::Server, Origin::Agent).unwrap();
+        }
+        let ValidateStart::Run(ja) = f.hub.validate_start(None, "a").unwrap() else {
+            panic!()
+        };
+        let ValidateStart::Queued { position, .. } = f.hub.validate_start(None, "b").unwrap()
+        else {
+            panic!("b should queue")
+        };
+        assert_eq!(position, 1);
+        let ValidateStart::Queued { position, .. } = f.hub.validate_start(None, "c").unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(position, 2);
+        // queued counts as in-progress for the same worktree
+        assert!(f.hub.validate_start(None, "b").is_err());
+        assert_eq!(f.hub.report(None, "b").unwrap().unwrap().status, "queued");
+        // no slot while a runs
+        assert!(f.hub.next_queued().unwrap().is_none());
+        assert_eq!(ja.run().unwrap().status, "ok");
+        let jb = f.hub.next_queued().unwrap().expect("b promoted");
+        assert_eq!(f.hub.report(None, "b").unwrap().unwrap().status, "running");
+        assert_eq!(f.hub.state.queued().unwrap()[0].queue_position, Some(1));
+        let r = jb.run().unwrap();
+        assert_eq!(r.status, "ok");
+        // live log captured the check output header
+        assert!(f.hub.report_log(r.id, 10).unwrap().contains("== t =="));
+        assert!(f.hub.next_queued().unwrap().is_some());
     }
 
     #[test]

@@ -9,6 +9,9 @@ server_prelude = [
 # heavy jobs (validations + hub dev servers on the server) at once; extra validations queue (FIFO),
 # extra dev starts are refused with an error
 max_heavy_jobs = 2
+# change sets kept per project / max age (pending promotions are never pruned)
+changesets_keep = 20
+changesets_max_days = 30
 
 [projects.yape]
 max_worktrees = 10
@@ -24,6 +27,8 @@ editor_url = "vscode://vscode-remote/wsl+Ubuntu{path}"
 # WSL delegates only memory+pids: no cpu_quota/io_weight; external containment off until tested
 limits = { memory_high = "6G", memory_max = "8G", slice_memory_max = "10G" }
 contain_external = false
+# "Actualizar main" (web, human-only): GitHub over ssh with a passphrase key → persistent agent
+agent_socket = "/run/user/1000/ssh-agent.socket"
 
 # read-only clone: push URL DISABLED + pre-commit hook exit 1
 [projects.yape.server]

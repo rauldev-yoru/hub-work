@@ -36,13 +36,42 @@ export interface ChangeSet {
   created_at: number;
   promoted_at: number | null;
   promoted_to: number | null;
+  /** background "Promover a WSL" */
+  promote_status?: "running" | "ok" | "fail" | "interrupted" | null;
+  promote_step?: string | null;
+  promote_started?: number | null;
+  promote_finished?: number | null;
+  promote_message?: string | null;
 }
 
-export interface Promoted {
-  worktree: { id: number; path: string; branch: string | null };
-  changeset: ChangeSet;
-  started_from: string;
-  warnings: string[];
+export interface BaseUpdate {
+  project: string;
+  side: Side;
+  branch: string;
+  status: "updated" | "up_to_date" | "needs_passphrase" | "fail";
+  old_sha: string | null;
+  new_sha: string | null;
+  message: string | null;
+  at: number;
+}
+
+export interface BaseSide {
+  side: Side;
+  branch: string;
+  sha: string | null;
+  current: string | null;
+  dirty: boolean;
+  offline: boolean;
+  /** sides with an ssh-agent: identity loaded? (null = no agent on this side) */
+  agent_ready: boolean | null;
+  contains: Record<string, boolean>;
+  last: BaseUpdate | null;
+  error: string | null;
+}
+
+export interface PromoteStarted {
+  changeset_id: number;
+  status: "running";
 }
 
 export interface CheckResult {
@@ -83,7 +112,8 @@ export interface Project {
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
   const r = await fetch(path, {
     method,
-    headers: body ? { "content-type": "application/json" } : undefined,
+    // X-Hub-Action: marks a human action from this web (CSRF guard for sensitive endpoints)
+    headers: { ...(body ? { "content-type": "application/json" } : {}), ...(method !== "GET" ? { "x-hub-action": "1" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await r.json().catch(() => null);
@@ -109,6 +139,10 @@ export const api = {
   devLog: (p: string, id: number) => req<{ log: string }>("GET", `${WT(p, id)}/dev/log?lines=300`),
   update: (p: string, id: number) => req<Msg>("POST", `${WT(p, id)}/update`),
   diff: (id: number) => req<{ diff: string }>("GET", `/api/changesets/${id}/diff`),
-  promote: (p: string, id: number, atBase = false) => req<Promoted>("POST", `${WT(p, id)}/promote`, { at_base: atBase }),
+  promote: (p: string, id: number, atBase = false) => req<PromoteStarted>("POST", `${WT(p, id)}/promote`, { at_base: atBase }),
+  baseStatus: (p: string, bases: string[]) => req<BaseSide[]>("GET", `${P(p)}/base?bases=${bases.join(",")}`),
+  /** human-only: the passphrase is sent once (HTTPS over the tailnet) and never stored */
+  baseUpdate: (p: string, side: Side, passphrase?: string) =>
+    req<BaseUpdate>("POST", `${P(p)}/base/${side}/update`, passphrase ? { passphrase } : {}),
   validate: (p: string, id: number) => req<{ report_id: number; status: "running" | "queued"; queue_position?: number }>("POST", `${WT(p, id)}/validate`),
 };

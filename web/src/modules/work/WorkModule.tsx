@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Laptop, Loader2, Plus, RefreshCw, Server, Sparkles, Trash2 } from "lucide-react";
-import { api, type Listing, type Project, type Side, type WorktreeView } from "../../api";
+import { api, type BaseSide, type Listing, type Project, type Side, type WorktreeView } from "../../api";
+import { BaseBar, UpdateMainSheet } from "./BaseMain";
 import { cn, errText } from "../../lib/cn";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
@@ -27,6 +28,8 @@ export default function WorkModule() {
   const [confirmRm, setConfirmRm] = useState<{ wt: WorktreeView; preview: string } | null>(null);
   const [diffFor, setDiffFor] = useState<WorktreeView | null>(null);
   const [promoteFor, setPromoteFor] = useState<{ wt: WorktreeView; error: string | null } | null>(null);
+  const [base, setBase] = useState<BaseSide[] | null>(null);
+  const [mainFor, setMainFor] = useState<BaseSide | null>(null);
 
   const refresh = useCallback(async () => {
     if (!project) return;
@@ -48,8 +51,29 @@ export default function WorkModule() {
       .catch((e) => setErr(errText(e)));
   }, []);
 
-  // Poll faster while a validation runs. Depend on the derived boolean, never on `data` (fetch loop).
-  const anyRunning = !!data?.worktrees.some((w) => w.report?.status === "running" || w.report?.status === "queued");
+  // Poll faster while a validation/promotion runs. Depend on the derived boolean, never on `data` (fetch loop).
+  const anyRunning = !!data?.worktrees.some(
+    (w) => w.report?.status === "running" || w.report?.status === "queued" || w.changeset?.promote_status === "running",
+  );
+
+  // bases of change sets waiting for promotion → "is it in WSL main yet?"
+  const pendingBases = [
+    ...new Set((data?.worktrees ?? []).filter((w) => w.changeset && w.changeset.promoted_to == null).map((w) => w.changeset!.base)),
+  ].sort().join(",");
+  const refreshBase = useCallback(async () => {
+    if (!project) return;
+    try {
+      setBase(await api.baseStatus(project, pendingBases ? pendingBases.split(",") : []));
+    } catch {
+      /* the strip is optional */
+    }
+  }, [project, pendingBases]);
+  useEffect(() => {
+    refreshBase();
+    const t = setInterval(() => document.visibilityState === "visible" && refreshBase(), 60000);
+    return () => clearInterval(t);
+  }, [refreshBase]);
+  const wslBase = base?.find((b) => b.side === "wsl");
 
   useEffect(() => {
     if (!project) return;
@@ -64,9 +88,10 @@ export default function WorkModule() {
   async function doPromote(w: WorktreeView, atBase: boolean) {
     setBusy(`prom${w.id}`);
     try {
-      const r = await api.promote(project, w.id, atBase);
+      await api.promote(project, w.id, atBase);
       setPromoteFor(null);
-      toast(`En WSL #${r.worktree.id}: ${r.worktree.path} (sin commitear)${r.warnings.length ? ` · avisos: ${r.warnings.join(" · ")}` : ""}`);
+      toast(`Promoviendo #${w.id} a WSL en segundo plano: sigue el progreso en la tarjeta o en Actividad`);
+      refreshActivity();
       await refresh();
     } catch (e) {
       setPromoteFor({ wt: w, error: errText(e) });
@@ -127,6 +152,7 @@ export default function WorkModule() {
         }
       />
       {err && <ErrorBox>{err}</ErrorBox>}
+      <BaseBar sides={base} onOpen={setMainFor} />
 
       {/* active context + capacity */}
       <div className="mb-6 grid gap-3 md:grid-cols-[1fr_auto]">
@@ -206,6 +232,7 @@ export default function WorkModule() {
                     w={w}
                     busy={busy}
                     wslOnline={!data?.offline.includes("wsl")}
+                    baseReady={w.changeset ? wslBase?.contains[w.changeset.base] : undefined}
                     a={{
                       onUse: () => run(`use${w.id}`, () => api.use(project, w.id), () => `Activo: ${w.branch ?? w.path}`),
                       onAdopt: () => run(`adopt${w.id}`, () => api.adopt(project, w.id), () => `#${w.id} ahora gestionado (cuenta para el tope)`),
@@ -215,7 +242,8 @@ export default function WorkModule() {
                         run(`val${w.id}`, () => api.validate(project, w.id).finally(refreshActivity), (x) => x.status === "queued" ? `#${w.id} en cola (posición ${x.queue_position}): límite de trabajos pesados` : `Validando #${w.id} (reporte ${x.report_id})`),
                       onLog: () => setLogFor(w),
                       onDiff: () => setDiffFor(w),
-                      onPromote: () => setPromoteFor({ wt: w, error: null }),
+                      onPromote: () =>
+                        setPromoteFor({ wt: w, error: w.changeset?.promote_status === "fail" ? (w.changeset.promote_message ?? null) : null }),
                       onRm: async () => {
                         setBusy(`rm${w.id}`);
                         try {
@@ -250,6 +278,16 @@ export default function WorkModule() {
         />
       )}
 
+      <UpdateMainSheet
+        project={project}
+        side={mainFor}
+        onClose={() => setMainFor(null)}
+        onDone={(u) => {
+          toast(u.message ?? "main actualizado");
+          refreshBase();
+          refresh();
+        }}
+      />
       <LogSheet project={project} wt={logFor} onClose={() => setLogFor(null)} />
       <DiffSheet wt={diffFor} onClose={() => setDiffFor(null)} />
 

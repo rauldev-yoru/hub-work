@@ -92,7 +92,41 @@ hw capture rh/deps/bump-YYYYMMDD                     # change set = git diff HEA
 - API: `POST /api/projects/{p}/worktrees/{sel}/capture`, `GET .../changeset`, `GET /api/changesets/{id}/diff`, `POST .../promote` (`{"at_base": bool}`).
 - `hw promote <sel> [--at-base]`: con WSL online, crea la misma rama en un worktree gestionado de WSL desde su `main` local **sin fetch**; si ese `main` no contiene la base del cambio, se detiene (hacer fetch/pull en WSL) o, con `--at-base`, parte del commit exacto si existe allí. Aplica con `git apply --3way` y deja todo **sin commitear**. Rechaza si la rama o el path ya existen; si el patch no aplica, borra lo que creó.
 - Web: la tarjeta muestra **Cambio listo: N archivos** con **Ver diff** y **Promover a WSL**. Plugin: `hw_capture`, `hw_changeset`, `hw_promote`.
+- La promoción en la API es un **trabajo en segundo plano** (`POST .../promote` → `{changeset_id, status: "running"}`):
+  el change set lleva `promote_status` (`running|ok|fail|interrupted`), `promote_step`
+  (`preflight → worktree → apply → node_modules`), `promote_message` (error o avisos). Cuenta como
+  trabajo pesado (`max_heavy_jobs`; lleno → rechazo), su `npm ci` en WSL corre dentro de `limits`
+  (scope `hub-prom-<changeset>.scope`), aparece en Actividad (`kind = "promote"`) y un reinicio de
+  hub-server la marca `interrupted`. `hw promote` (CLI) sigue siendo síncrono.
 - `wsl_host = "local"` ejecuta el lado WSL en la misma máquina (tests).
+
+### Poda de change sets
+
+Al capturar y al arrancar hub-server se borran (fila + `.patch`) los change sets que están fuera
+de los `changesets_keep` (default 20) más nuevos de su proyecto **o** tienen más de
+`changesets_max_days` (default 30) días — **salvo** los de promoción pendiente o desconocida:
+promoción `running`/`fail`/`interrupted`, nunca promovidos mientras su worktree exista, o promovidos
+a un worktree WSL que siga registrado (la rama aún puede no estar commiteada/pusheada).
+
+## "Actualizar main" (acción humana, solo web)
+
+`GET /api/projects/{p}/base?bases=<sha,…>` → por lado: sha de `main`, rama del checkout, `dirty`,
+`agent_ready` (lados con `agent_socket`), `contains` (¿`main` contiene cada base?) y el último intento.
+`POST /api/projects/{p}/base/{server|wsl}/update` (requiere cabecera `X-Hub-Action: 1`, la pone la
+web; sin CORS una página ajena no puede) → `{status: updated|up_to_date|needs_passphrase|fail, old_sha, new_sha, message}`.
+
+- En el checkout principal del lado: rechaza si hay cambios; en `main` → `git fetch origin main` +
+  `git merge --ff-only origin/main`; en otra rama → `git fetch origin main:main` (solo ff). Nunca
+  merge commits ni resolución de conflictos. Errores en español con el stderr de git (divergido,
+  cambios, auth, red, PC apagado).
+- Server: auth git vía `server_prelude`. WSL: `agent_socket` (ssh-agent persistente) y opcional
+  `ssh_key` (default: primer `IdentityFile` existente de `ssh -G <host de origin>`). Si el agente no
+  tiene identidad, la web pide la passphrase (input password); se envía una vez y hub-server corre
+  `ssh-add -t 7200` con un `SSH_ASKPASS` temporal que **no contiene el secreto** (lo lee de la env
+  `HUB_PP` heredada) y responde una sola vez (passphrase errónea → falla, no bucle). La passphrase
+  viaja solo por el **stdin** del script (no en argv/ps), nunca a disco, logs, DB, actividad ni
+  mensajes (se enmascara por si acaso) y se pone a cero en memoria al terminar.
+- No es herramienta del plugin ni comando de agentes: actualizar main en WSL es decisión de Raul.
 
 
 ## Heavy-job limit, queue and resource containment

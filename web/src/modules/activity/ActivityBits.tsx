@@ -4,7 +4,7 @@ import { cn } from "../../lib/cn";
 import { Badge, type Tone } from "../../ui/badge";
 import { activityApi, type ActivityItem, type SliceUsage } from "./api";
 
-export const KIND: Record<string, string> = { validate: "Validación", tsc: "tsc", lint: "lint", test: "tests", build: "build" };
+export const KIND: Record<string, string> = { validate: "Validación", promote: "Promover a WSL", tsc: "tsc", lint: "lint", test: "tests", build: "build", install: "npm install" };
 const SOURCE: Record<string, string> = { hub: "hub", hook: "agente", scan: "proceso" };
 const STATUS: Record<string, { tone: Tone; label: string }> = {
   queued: { tone: "warn", label: "en cola" },
@@ -17,6 +17,7 @@ const STATUS: Record<string, { tone: Tone; label: string }> = {
 };
 
 export const dur = (ms: number) => {
+  if (ms < 10_000) return `${(ms / 1000).toFixed(1)}s`;
   const s = Math.round(ms / 1000);
   return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
 };
@@ -71,7 +72,7 @@ export function ActivityRow({ it, compact }: { it: ActivityItem; compact?: boole
           </span>
           <span className="flex-1" />
           <span className="shrink-0 text-xs tabular-nums text-muted">
-            {it.status === "queued" ? `#${it.queue_position} en cola` : running ? `${dur(elapsed)}${eta != null ? ` · ~${dur(eta)}` : ""}` : dur(elapsed)}
+            {it.status === "queued" ? `#${it.queue_position} en cola` : running ? `${dur(elapsed)}${eta != null ? ` · ~${dur(eta)}` : ""}` : dur(it.duration_ms ?? elapsed)}
           </span>
         </div>
         {running && <Progress value={progress} />}

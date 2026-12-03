@@ -2,7 +2,7 @@ import type { Side } from "../../api";
 
 export interface ActivityItem {
   key: string;
-  kind: "validate" | "tsc" | "lint" | "test" | "build" | string;
+  kind: "validate" | "promote" | "tsc" | "lint" | "test" | "build" | "install" | string;
   source: "hub" | "hook" | "scan";
   who: string | null;
   command: string;
@@ -14,6 +14,8 @@ export interface ActivityItem {
   started_at: number;
   finished_at: number | null;
   elapsed_ms: number;
+  /** wall time of a finished run */
+  duration_ms: number | null;
   expected_ms: number | null;
   progress: number | null;
   exit_code: number | null;

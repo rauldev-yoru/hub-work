@@ -302,11 +302,11 @@ TOOLS = [
      {"sel": {"type": "string", "description": "Worktree id or branch name."}, "project": _PROJECT}, ["sel"]),
     ("hw_changeset", _changeset, "Last change set of a worktree: files, +/- counts, base commit, promoted_to. diff=true adds the patch (first 20k chars).",
      {"sel": {"type": "string"}, "diff": {"type": "boolean"}, "project": _PROJECT}, ["sel"]),
-    ("hw_promote", _promote, "'Promover a WSL': recreate a server change set as a NEW branch in a hub-managed WSL worktree, UNCOMMITTED (Raul reviews, signs, pushes). Never fetches on WSL; refuses if WSL is offline, the branch/path exists, or WSL main lacks the base commit (Raul must fetch). Only when Raul asks.",
+    ("hw_promote", _promote, "'Promover a WSL': recreate a server change set as a NEW branch in a hub-managed WSL worktree, UNCOMMITTED (Raul reviews, signs, pushes). Runs in the BACKGROUND (returns changeset_id + status running; may npm ci on WSL): poll hw_changeset (promote_status running|ok|fail, promote_step, promote_message) or hw_activity. Never fetches on WSL; fails if WSL is offline, the branch/path exists, or WSL main lacks the base commit (updating main is Raul's own 'Actualizar main' button — never do it yourself). Only when Raul asks.",
      {"sel": {"type": "string", "description": "Server worktree id or branch."},
       "at_base": {"type": "boolean", "description": "Branch from the exact base commit when it exists in WSL but main lacks it."},
       "project": _PROJECT}, ["sel"]),
-    ("hw_activity", _activity, "Heavy work in progress across worktrees (server + WSL): hub validations (running/queued with position), tsc/lint/test/build runs detected from agent terminals or running processes, ETA progress, recent results, heavy-job slots and resource-slice usage. Use before starting heavy work or to report progress.",
+    ("hw_activity", _activity, "Heavy work in progress across worktrees (server + WSL): hub validations (running/queued with position), tsc/lint/test/build/npm-install runs and promotions detected from agent terminals or running processes, ETA progress, recent results, heavy-job slots and resource-slice usage. Use before starting heavy work or to report progress.",
      {"full": {"type": "boolean", "description": "Return the raw API payload (with output tails)."}}, []),
 ]
 

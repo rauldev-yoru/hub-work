@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   Check, ChevronDown, ChevronRight, Code2, Download, ExternalLink, GitBranch, Loader2, Play, Plus, ScrollText,
   FileDiff, Laptop, ShieldCheck, Square, Trash2,
@@ -7,7 +7,7 @@ import type { ChangeSet, Report, WorktreeView } from "../../api";
 import { cn } from "../../lib/cn";
 import { Badge, type Tone } from "../../ui/badge";
 import { Button, LinkButton } from "../../ui/button";
-import { ActivityRow } from "../activity/ActivityBits";
+import { ActivityRow, Progress, dur } from "../activity/ActivityBits";
 import { useActivity } from "../activity/useActivity";
 
 const HEALTH: Record<string, { tone: Tone; label: string }> = {
@@ -38,7 +38,8 @@ export type CardActions = {
   onPromote: () => void;
 };
 
-export function WorktreeCard({ w, busy, a, wslOnline = true }: { w: WorktreeView; busy: string | null; a: CardActions; wslOnline?: boolean }) {
+/** baseReady: WSL `main` contains the change set's base (undefined = unknown). */
+export function WorktreeCard({ w, busy, a, wslOnline = true, baseReady }: { w: WorktreeView; busy: string | null; a: CardActions; wslOnline?: boolean; baseReady?: boolean }) {
   const spin = (k: string, icon: React.ReactNode) => (busy === k ? <Loader2 className="animate-spin" /> : icon);
   const dis = !!busy;
   const h = HEALTH[w.health] ?? HEALTH.offline;
@@ -104,6 +105,7 @@ export function WorktreeCard({ w, busy, a, wslOnline = true }: { w: WorktreeView
             c={w.changeset}
             canPromote={w.side === "server"}
             wslOnline={wslOnline}
+            baseReady={baseReady}
             busy={busy}
             wid={w.id}
             onDiff={a.onDiff}
@@ -166,11 +168,14 @@ export function WorktreeCard({ w, busy, a, wslOnline = true }: { w: WorktreeView
 
 /** "cambio listo": diff captured on the server, ready to be promoted to WSL. */
 function ChangeSetBox(p: {
-  c: ChangeSet; canPromote: boolean; wslOnline: boolean; busy: string | null; wid: number;
+  c: ChangeSet; canPromote: boolean; wslOnline: boolean; baseReady?: boolean; busy: string | null; wid: number;
   onDiff: () => void; onPromote: () => void;
 }) {
   const { c } = p;
   const promoted = c.promoted_to != null;
+  const promoting = c.promote_status === "running";
+  const failed = c.promote_status === "fail" || c.promote_status === "interrupted";
+  const STEP: Record<string, string> = { preflight: "comprobando WSL", worktree: "creando worktree", apply: "aplicando el cambio", node_modules: "node_modules (npm ci contenido)" };
   return (
     <div className={cn("rounded-xl border p-3 text-xs", promoted ? "border-line bg-bg/40" : "border-accent/40 bg-accent/8")}>
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -182,24 +187,57 @@ function ChangeSetBox(p: {
         <span className="font-mono text-bad">−{c.deletions}</span>
         <span className="text-muted">· base <span className="font-mono">{c.base.slice(0, 10)}</span></span>
         {promoted && <Badge tone="ok" dot>en WSL #{c.promoted_to}</Badge>}
+        {promoting && <Badge tone="info" dot>promoviendo…</Badge>}
       </div>
       <div className="mt-1 truncate font-mono text-muted" title={c.files.join("\n")}>{c.files.join(" · ")}</div>
+      {promoting && (
+        <div className="mt-2 grid gap-1.5" aria-live="polite">
+          <div className="flex items-center gap-2 text-muted">
+            <Loader2 className="size-3.5 animate-spin text-info" />
+            Promoviendo a WSL · {STEP[c.promote_step ?? ""] ?? c.promote_step ?? "…"}
+            {c.promote_started && <PromoteClock since={c.promote_started} />}
+          </div>
+          <Progress value={null} />
+        </div>
+      )}
+      {failed && !promoting && c.promote_message && (
+        <div className="mt-2 rounded-lg border border-bad/40 bg-bad/10 p-2 whitespace-pre-wrap text-bad">{c.promote_message}</div>
+      )}
+      {c.promote_status === "ok" && c.promote_message && (
+        <div className="mt-2 rounded-lg border border-warn/40 bg-warn/10 p-2 whitespace-pre-wrap text-warn">Avisos: {c.promote_message}</div>
+      )}
       <div className="mt-2 flex flex-wrap gap-2">
         <Button onClick={p.onDiff}><FileDiff /> Ver diff</Button>
         {p.canPromote && !promoted && (
           <Button
             variant="primary"
             onClick={p.onPromote}
-            disabled={!!p.busy || !p.wslOnline}
-            title={p.wslOnline ? "Crea la rama en un worktree de WSL con el cambio sin commitear" : "El PC está apagado: enciéndelo para promover"}
+            disabled={!!p.busy || !p.wslOnline || promoting || p.baseReady === false}
+            title={
+              !p.wslOnline ? "El PC está apagado: enciéndelo para promover"
+              : p.baseReady === false ? "WSL main no contiene la base del cambio: usa 'Actualizar main' (WSL) arriba"
+              : "Crea la rama en un worktree de WSL con el cambio sin commitear"
+            }
           >
-            {p.busy === `prom${p.wid}` ? <Loader2 className="animate-spin" /> : <Laptop />} Promover a WSL
+            {p.busy === `prom${p.wid}` || promoting ? <Loader2 className="animate-spin" /> : <Laptop />} {failed ? "Reintentar promover" : "Promover a WSL"}
           </Button>
         )}
         {p.canPromote && !promoted && !p.wslOnline && <span className="self-center text-muted">PC offline</span>}
+        {p.canPromote && !promoted && !promoting && p.wslOnline && p.baseReady === false && (
+          <span className="self-center text-warn">WSL main no contiene la base: «Actualizar main» (WSL)</span>
+        )}
       </div>
     </div>
   );
+}
+
+function PromoteClock({ since }: { since: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+  return <span className="tabular-nums">· {dur(Math.max(0, now - since * 1000))}</span>;
 }
 
 const secs = (ms: number) => `${(ms / 1000).toFixed(1)}s`;

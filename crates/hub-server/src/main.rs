@@ -18,6 +18,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod proxy;
+
 type Shared = Arc<Mutex<Hub>>;
 
 struct ApiError(anyhow::Error);
@@ -204,10 +206,11 @@ pub fn router(hub: Hub) -> Router {
         .route("/api/projects/{p}/worktrees/{sel}/update", post(update))
         .route("/api/projects/{p}/worktrees/{sel}/validate", post(validate))
         .route("/api/projects/{p}/worktrees/{sel}/report", get(report))
+        .with_state(Arc::new(Mutex::new(hub)))
+        .merge(proxy::router(&proxy::upstream_from_env()))
         .fallback_service(tower_http::services::ServeDir::new(web_dir()).fallback(
             tower_http::services::ServeFile::new(web_dir().join("index.html")),
         ))
-        .with_state(Arc::new(Mutex::new(hub)))
 }
 
 fn web_dir() -> PathBuf {

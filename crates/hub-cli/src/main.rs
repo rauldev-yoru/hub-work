@@ -29,7 +29,49 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+enum ProjectCmd {
+    /// Detect a repo's stack and propose a project block (dry run; --yes saves it)
+    Add {
+        /// local path on that side, or a git URL (cloned into ~/work-hub/clones/<name>, server only)
+        src: String,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long, default_value = "server", value_parser = |s: &str| s.parse::<Side>())]
+        side: Side,
+        /// server clone policy: commits/push blocked on the server (Yape-style)
+        #[arg(long)]
+        readonly: bool,
+        #[arg(long, default_value_t = 5)]
+        max: usize,
+        /// write the block into config.toml (a backup is kept next to it)
+        #[arg(long)]
+        yes: bool,
+    },
+    /// List projects (* = active)
+    Ls,
+    /// Make a project the active one (default of every command, web, plugin)
+    Use { name: String },
+    /// Remove a project from config.toml (never deletes files; dry run unless --yes)
+    Rm {
+        name: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Check (or with --fix install) the read-only guard of a readonly project's server clone
+    Guard {
+        name: Option<String>,
+        #[arg(long)]
+        fix: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum Cmd {
+    /// Projects: add (stack detection), ls, use, rm, guard
+    Project {
+        #[command(subcommand)]
+        cmd: ProjectCmd,
+    },
     /// Discover worktrees on every side; unknown ones are recorded as adopted/unmanaged
     Sync,
     /// List worktrees with live status
@@ -53,9 +95,12 @@ enum Cmd {
     /// Print a Zellij KDL layout for a worktree (tab named after the branch:
     /// shell, dev log, tests watch, lazygit + hub status plugin)
     Layout {
-        /// worktree id or branch (omit with --all)
-        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        /// worktree id or branch (omit with --all / --base)
+        #[arg(required_unless_present_any = ["all", "base"], conflicts_with_all = ["all", "base"])]
         sel: Option<String>,
+        /// the plain `hwz` session layout: one terminal tab, hub bar
+        #[arg(long, conflicts_with = "all")]
+        base: bool,
         /// every managed worktree (all projects unless -p), one tab each
         #[arg(long)]
         all: bool,
@@ -137,6 +182,244 @@ fn print_changeset(c: &hub_core::model::ChangeSet) {
     }
 }
 
+fn tilde(p: &str) -> String {
+    match regex_home(p) {
+        Some(rest) => format!("~{rest}"),
+        None => p.to_string(),
+    }
+}
+
+/// `/home/<user>(/rest)` → `(/rest)`
+fn regex_home(p: &str) -> Option<String> {
+    let r = p.strip_prefix("/home/")?;
+    let i = r.find('/').unwrap_or(r.len());
+    Some(r[i..].to_string())
+}
+
+fn project_cmd(hub: &Hub, cfg_path: &std::path::Path, cmd: ProjectCmd, j: bool) -> Result<()> {
+    use hub_core::config::CloneMode;
+    use hub_core::onboard;
+    match cmd {
+        ProjectCmd::Ls => {
+            let act = hub.active_project();
+            let rows: Vec<serde_json::Value> = hub
+                .cfg
+                .projects
+                .iter()
+                .map(|(n, p)| {
+                    serde_json::json!({
+                        "name": n,
+                        "active": Some(n) == act.as_ref(),
+                        "server_clone": p.server_clone.as_str(),
+                        "sides": p.sides(),
+                        "max_worktrees": p.max_worktrees,
+                        "managed": hub.state.managed_count(n).unwrap_or(0),
+                    })
+                })
+                .collect();
+            print(j, &rows, || {
+                for r in &rows {
+                    println!(
+                        "{} {:<12} sides={:<12} clone={:<8} worktrees {}/{}",
+                        if r["active"].as_bool() == Some(true) {
+                            "*"
+                        } else {
+                            " "
+                        },
+                        r["name"].as_str().unwrap_or(""),
+                        r["sides"]
+                            .as_array()
+                            .map(|a| a
+                                .iter()
+                                .filter_map(|x| x.as_str())
+                                .collect::<Vec<_>>()
+                                .join(","))
+                            .unwrap_or_default(),
+                        r["server_clone"].as_str().unwrap_or(""),
+                        r["managed"],
+                        r["max_worktrees"]
+                    );
+                }
+            })?;
+        }
+        ProjectCmd::Use { name } => {
+            let f = hub.set_active_project(&name)?;
+            print(j, &f, || {
+                println!(
+                    "active project: {}{}",
+                    f.project.as_deref().unwrap_or("-"),
+                    f.active
+                        .as_ref()
+                        .map(|a| format!(
+                            " (worktree #{} {})",
+                            a.worktree_id,
+                            a.branch.as_deref().unwrap_or("detached")
+                        ))
+                        .unwrap_or_else(|| " (no active worktree)".into())
+                )
+            })?;
+        }
+        ProjectCmd::Guard { name, fix } => {
+            let g = hub.readonly_guard(name.as_deref(), fix)?;
+            print(j, &g, || println!("readonly guard: {g:?}"))?;
+        }
+        ProjectCmd::Rm { name, yes } => {
+            let text = std::fs::read_to_string(cfg_path)?;
+            let new = onboard::remove_project(&text, &name)?;
+            let n = hub.state.managed_count(&name)?;
+            if n > 0 {
+                anyhow::bail!("project '{name}' still has {n} managed worktree(s): remove them first (`hw -p {name} rm <id> --force`)");
+            }
+            if !yes {
+                println!("dry run: would remove [projects.{name}] (and its sides) from {}; no files are deleted; rerun with --yes", cfg_path.display());
+                return Ok(());
+            }
+            let bak = backup(cfg_path)?;
+            std::fs::write(cfg_path, new)?;
+            println!(
+                "removed project '{name}' from {} (backup {}); repo and worktree files untouched",
+                cfg_path.display(),
+                bak.display()
+            );
+        }
+        ProjectCmd::Add {
+            src,
+            name,
+            side,
+            readonly,
+            max,
+            yes,
+        } => {
+            let name = name.unwrap_or_else(|| onboard::default_name(&src));
+            if name.is_empty() {
+                anyhow::bail!("cannot derive a project name from '{src}': pass --name");
+            }
+            if hub.cfg.projects.contains_key(&name) {
+                anyhow::bail!("project '{name}' already exists (hw project ls)");
+            }
+            let mode = if readonly {
+                CloneMode::Readonly
+            } else {
+                CloneMode::Normal
+            };
+            let ex = hub.exec(side);
+            let run = |s: &str| -> Result<String> {
+                let o = ex.sh(s)?;
+                if !o.ok() {
+                    anyhow::bail!("exit {}: {}{}", o.code, o.stderr.trim(), o.stdout.trim());
+                }
+                Ok(o.stdout)
+            };
+            let url = onboard::is_git_url(&src);
+            if url && side != Side::Server {
+                anyhow::bail!("git URLs are cloned on the server only (the hub never fetches on WSL): clone it in WSL yourself and pass the path");
+            }
+            let clone_dir = format!("~/work-hub/clones/{name}");
+            let (detect_path, cleanup) = if url && !yes {
+                let tmp = run(r#"mktemp -d "${TMPDIR:-/tmp}/hw-add.XXXXXX""#)?
+                    .trim()
+                    .to_string();
+                run(&format!(
+                    "GIT_TERMINAL_PROMPT=0 timeout 120 git clone -q --depth 1 {} {}",
+                    hub_core::exec::q(&src),
+                    hub_core::exec::q(&tmp)
+                ))?;
+                (tmp.clone(), Some(tmp))
+            } else if url {
+                run(&format!(
+                    r#"d={d}; [ -e "$d" ] && {{ echo "$d exists" >&2; exit 3; }}; mkdir -p "$(dirname "$d")" && GIT_TERMINAL_PROMPT=0 timeout 600 git clone -q {u} "$d""#,
+                    d = hub_core::exec::qp(&clone_dir),
+                    u = hub_core::exec::q(&src)
+                ))?;
+                (clone_dir.clone(), None)
+            } else {
+                run(&format!(
+                    "git -C {} rev-parse --show-toplevel >/dev/null",
+                    hub_core::exec::qp(&src)
+                ))
+                .map_err(|e| anyhow::anyhow!("{src} is not a git checkout on {side}: {e:#}"))?;
+                (src.clone(), None)
+            };
+            let out = run(&onboard::detect_script(&detect_path));
+            if let Some(t) = &cleanup {
+                let _ = run(&format!("rm -rf {}", hub_core::exec::q(t)));
+            }
+            let det = onboard::parse_detect(&out?);
+            let repo_path = if url {
+                clone_dir.clone()
+            } else {
+                tilde(&det.dir)
+            };
+            let worktree_root = match side {
+                Side::Server => format!("~/work-hub/wt/{name}"),
+                Side::Wsl => format!("~/wt/{name}"),
+            };
+            // never collide with the hub, homelab-hub, yomeru's dev unit, vite/next defaults
+            let reserved = [3000, 5173, 7788, 8790, 8795, 8796];
+            let port_base = onboard::free_port_base(&hub.cfg, 100, &reserved);
+            let p = onboard::propose(
+                &onboard::ProposeArgs {
+                    name: &name,
+                    side,
+                    repo_path: &repo_path,
+                    worktree_root: &worktree_root,
+                    port_base,
+                    server_clone: mode,
+                    max_worktrees: max,
+                },
+                &det,
+            );
+            let text = std::fs::read_to_string(cfg_path)?;
+            let new = onboard::append_project(&text, &p)?;
+            if j {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({"proposal": p, "saved": yes})
+                    )?
+                );
+            } else {
+                println!(
+                    "stack: {}",
+                    if p.stack.is_empty() {
+                        "unknown".into()
+                    } else {
+                        p.stack.join(" + ")
+                    }
+                );
+                print!("{}", p.toml);
+            }
+            if !yes {
+                if !j {
+                    println!("
+(dry run) review the block above; rerun with --yes to append it to {} (edit it afterwards as needed)", cfg_path.display());
+                }
+                return Ok(());
+            }
+            let bak = backup(cfg_path)?;
+            std::fs::write(cfg_path, new)?;
+            if mode == CloneMode::Readonly && side == Side::Server {
+                let h2 = Hub::new(Config::load(cfg_path)?, &hub.state_dir)?;
+                let g = h2.readonly_guard(Some(&name), true)?;
+                eprintln!("readonly guard on {repo_path}: {g:?}");
+            }
+            if !j {
+                println!("saved project '{name}' to {} (backup {}); hub-server picks it up automatically", cfg_path.display(), bak.display());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn backup(p: &std::path::Path) -> Result<PathBuf> {
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs();
+    let b = p.with_extension(format!("toml.bak-{ts}"));
+    std::fs::copy(p, &b)?;
+    Ok(b)
+}
+
 fn home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
 }
@@ -161,6 +444,7 @@ fn main() -> Result<()> {
         .or_else(|| std::env::var_os("HUB_WORK_STATE").map(PathBuf::from))
         .unwrap_or_else(|| home().join(".local/state/hub-work"));
     let hub = Hub::new(Config::load(&cfg_path)?, &state_dir)?;
+    let cfg_path = cfg_path.as_path();
     let p = cli.project.as_deref();
     let j = cli.json;
 
@@ -246,12 +530,18 @@ fn main() -> Result<()> {
                 )
             })?;
         }
+        Cmd::Project { cmd } => project_cmd(&hub, cfg_path, cmd, j)?,
         Cmd::Layout {
             sel,
             all: _,
+            base,
             viewer,
         } => {
-            let l = hub.layout(cli.project.as_deref(), sel.as_deref(), viewer)?;
+            let l = if base {
+                hub.layout_base()
+            } else {
+                hub.layout(cli.project.as_deref(), sel.as_deref(), viewer)?
+            };
             print(j, &serde_json::json!({ "layout": l }), || print!("{l}"))?;
         }
         Cmd::Where => {

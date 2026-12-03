@@ -6,5 +6,6 @@ pub mod git;
 pub mod hub;
 pub mod model;
 pub mod monitor;
+pub mod onboard;
 pub mod state;
 pub mod zellij;

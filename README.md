@@ -82,9 +82,14 @@ Flujo cron (deps/vulns), 100% en el server (la PC puede estar apagada):
 git -C <clon-server> fetch -q origin main            # el hub nunca hace fetch; el cron sí, solo en el clon del server
 hw new rh/deps/bump-YYYYMMDD --side server --origin cron --from origin/main   # rama NUEVA si no existe
 # en el worktree: rm -rf node_modules && npm ci && npm install --save-exact <pkg>@<ver>
-hw validate rh/deps/bump-YYYYMMDD
+hw validate rh/deps/bump-YYYYMMDD                    # Yape server: tsc + lint + vitest + build (queued → poll hw report)
 hw capture rh/deps/bump-YYYYMMDD                     # change set = git diff HEAD (trackeados) guardado por el hub
 ```
+
+El cron nunca promueve ni usa "Actualizar main" (acciones humanas). Limpieza de sus propios worktrees
+del server (promovidos o >3 días): `hw rm <id> --force --discard` (el `.patch` queda en el hub).
+Medido en Yape (server, `limits` 6G/8G, 2026-12): validate 2m49s — tsc 10.9 s, lint 26.8 s,
+test 106.5 s, build 24.8 s; pico por scope: tsc 1.49 GB, lint 2.19 GB, test 1.47 GB, build 3.60 GB, sin OOM.
 
 ## Change sets y "Promover a WSL"
 

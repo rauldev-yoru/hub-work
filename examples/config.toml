@@ -49,4 +49,6 @@ validate = [
   { name = "tsc", cmd = "npm run tsc" },
   { name = "lint", cmd = "npm run lint" },
   { name = "test", cmd = "npx vitest run --reporter=dot --maxWorkers=4" },
+  # production build: catches bundler/SSR breakage that tsc+tests miss (deps bumps); runs in the same scope limits
+  { name = "build", cmd = "npm run build" },
 ]

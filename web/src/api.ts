@@ -35,7 +35,9 @@ export interface CheckResult {
 export interface Report {
   id: number;
   worktree_id: number;
-  status: "running" | "ok" | "fail" | "interrupted";
+  status: "queued" | "running" | "ok" | "fail" | "interrupted";
+  current?: string | null;
+  queue_position?: number | null;
   head: string | null;
   started_at: number;
   finished_at: number | null;
@@ -84,5 +86,5 @@ export const api = {
   devStop: (p: string, id: number) => req<Msg>("POST", `${WT(p, id)}/dev/stop`),
   devLog: (p: string, id: number) => req<{ log: string }>("GET", `${WT(p, id)}/dev/log?lines=300`),
   update: (p: string, id: number) => req<Msg>("POST", `${WT(p, id)}/update`),
-  validate: (p: string, id: number) => req<{ report_id: number }>("POST", `${WT(p, id)}/validate`),
+  validate: (p: string, id: number) => req<{ report_id: number; status: "running" | "queued"; queue_position?: number }>("POST", `${WT(p, id)}/validate`),
 };

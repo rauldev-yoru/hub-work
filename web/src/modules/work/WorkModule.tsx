@@ -9,6 +9,7 @@ import { Sheet } from "../../ui/sheet";
 import { useToast } from "../../ui/toast";
 import { ErrorBox, PageHeader, Segmented } from "../../shell/Page";
 import { WorktreeCard } from "./WorktreeCard";
+import { refreshActivity } from "../activity/useActivity";
 
 export const SIDE_LABEL: Record<Side, string> = { server: "Server", wsl: "WSL (PC)" };
 const SideIcon = ({ s }: { s: Side }) => (s === "server" ? <Server /> : <Laptop />);
@@ -46,7 +47,7 @@ export default function WorkModule() {
   }, []);
 
   // Poll faster while a validation runs. Depend on the derived boolean, never on `data` (fetch loop).
-  const anyRunning = !!data?.worktrees.some((w) => w.report?.status === "running");
+  const anyRunning = !!data?.worktrees.some((w) => w.report?.status === "running" || w.report?.status === "queued");
 
   useEffect(() => {
     if (!project) return;
@@ -194,7 +195,7 @@ export default function WorkModule() {
                       onDev: () => run(`dev${w.id}`, () => (w.dev_running ? api.devStop(project, w.id) : api.devStart(project, w.id))),
                       onUpdate: () => run(`upd${w.id}`, () => api.update(project, w.id)),
                       onValidate: () =>
-                        run(`val${w.id}`, () => api.validate(project, w.id), (x) => `Validando #${w.id} (reporte ${x.report_id})`),
+                        run(`val${w.id}`, () => api.validate(project, w.id).finally(refreshActivity), (x) => x.status === "queued" ? `#${w.id} en cola (posición ${x.queue_position}): límite de trabajos pesados` : `Validando #${w.id} (reporte ${x.report_id})`),
                       onLog: () => setLogFor(w),
                       onRm: async () => {
                         setBusy(`rm${w.id}`);

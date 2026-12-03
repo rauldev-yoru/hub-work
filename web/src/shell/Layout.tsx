@@ -2,6 +2,7 @@ import { House } from "lucide-react";
 import { cn } from "../lib/cn";
 import { Link } from "../lib/router";
 import { LIVE } from "../modules/registry";
+import { ActivityIndicator } from "../modules/activity/ActivityIndicator";
 
 const items = [{ id: "", title: "Inicio", icon: House }, ...LIVE.map((m) => ({ id: m.id, title: m.title, icon: m.icon }))];
 
@@ -13,6 +14,7 @@ export function Layout({ route, children }: { route: string; children: React.Rea
   const current = route.split("/")[1] ?? "";
   return (
     <div className="min-h-dvh md:pl-24">
+      {current !== "actividad" && <ActivityIndicator />}
       <nav className="fixed inset-y-0 left-0 z-40 hidden w-24 flex-col items-center gap-2 border-r border-line bg-surface/80 py-5 backdrop-blur md:flex">
         <Link to="/" className="mb-4 grid size-12 place-items-center rounded-2xl bg-accent font-display text-lg font-bold text-white shadow-[0_8px_30px_-8px_var(--color-accent)]" aria-label="Homelab">
           H

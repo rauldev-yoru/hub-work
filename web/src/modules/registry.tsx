@@ -1,6 +1,7 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from "react";
-import { Activity, Bot, FolderGit2, Gauge, Library, type LucideIcon } from "lucide-react";
+import { Activity, Bot, FolderGit2, Gauge, Library, ListChecks, type LucideIcon } from "lucide-react";
 import { WorkStatus, SystemStatus, ServicesStatus } from "./tileStatus";
+import { ActivityStatus } from "./activity/ActivityIndicator";
 
 /**
  * Module registry: adding a module = one entry here (+ its folder under src/modules/).
@@ -27,6 +28,15 @@ export const MODULES: ModuleDef[] = [
     hue: "#a78bfa",
     component: lazy(() => import("./work/WorkModule")),
     status: WorkStatus,
+  },
+  {
+    id: "actividad",
+    title: "Actividad",
+    subtitle: "Validaciones, tests y builds en curso, cola y recursos",
+    icon: ListChecks,
+    hue: "#38bdf8",
+    component: lazy(() => import("./activity/ActivityModule")),
+    status: ActivityStatus,
   },
   {
     id: "sistema",

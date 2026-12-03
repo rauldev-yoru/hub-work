@@ -45,3 +45,5 @@ button, a, select { touch-action: manipulation; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+@keyframes hwslide { 0% { left: -33%; } 100% { left: 100%; } }

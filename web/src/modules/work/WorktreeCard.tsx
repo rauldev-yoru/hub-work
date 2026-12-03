@@ -7,6 +7,8 @@ import type { Report, WorktreeView } from "../../api";
 import { cn } from "../../lib/cn";
 import { Badge, type Tone } from "../../ui/badge";
 import { Button, LinkButton } from "../../ui/button";
+import { ActivityRow } from "../activity/ActivityBits";
+import { useActivity } from "../activity/useActivity";
 
 const HEALTH: Record<string, { tone: Tone; label: string }> = {
   clean: { tone: "ok", label: "limpio" },
@@ -20,6 +22,7 @@ const REPORT: Record<Report["status"], { tone: Tone; label: string }> = {
   ok: { tone: "ok", label: "validado" },
   fail: { tone: "bad", label: "validación falló" },
   running: { tone: "info", label: "validando…" },
+  queued: { tone: "warn", label: "validación en cola" },
   interrupted: { tone: "neutral", label: "validación interrumpida" },
 };
 
@@ -39,6 +42,8 @@ export function WorktreeCard({ w, busy, a }: { w: WorktreeView; busy: string | n
   const h = HEALTH[w.health] ?? HEALTH.offline;
   const report = w.report;
   const name = w.branch ?? `(detached) ${w.path.split("/").pop()}`;
+  const { data: act } = useActivity();
+  const mine = [...(act?.running ?? []), ...(act?.queued ?? [])].filter((i) => i.worktree_id === w.id);
 
   return (
     <article
@@ -86,7 +91,12 @@ export function WorktreeCard({ w, busy, a }: { w: WorktreeView; busy: string | n
             </Badge>
           )}
         </div>
-        {report && <ReportDetail r={report} />}
+        {mine.length > 0 && (
+          <div className="grid gap-1.5">
+            {mine.map((i) => <ActivityRow key={i.key} it={i} compact />)}
+          </div>
+        )}
+        {report && report.status !== "queued" && <ReportDetail r={report} />}
       </div>
 
       {/* actions: primary left, secondary wrap, destructive isolated at the end */}
@@ -128,7 +138,7 @@ export function WorktreeCard({ w, busy, a }: { w: WorktreeView; busy: string | n
           </Button>
         )}
         {w.can_validate && (
-          <Button onClick={a.onValidate} disabled={dis || report?.status === "running"} title="Corre los checks configurados (tsc, lint, tests…)">
+          <Button onClick={a.onValidate} disabled={dis || report?.status === "running" || report?.status === "queued"} title="Corre los checks configurados (tsc, lint, tests…)">
             {spin(`val${w.id}`, <ShieldCheck />)} Validar
           </Button>
         )}

@@ -50,6 +50,19 @@ enum Cmd {
     Use { sel: String },
     /// Print the active context
     Where,
+    /// Print a Zellij KDL layout for a worktree (tab named after the branch:
+    /// shell, dev log, tests watch, lazygit + hub status plugin)
+    Layout {
+        /// worktree id or branch (omit with --all)
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        sel: Option<String>,
+        /// every managed worktree (all projects unless -p), one tab each
+        #[arg(long)]
+        all: bool,
+        /// side where Zellij runs (default: [zellij].viewer, i.e. wsl)
+        #[arg(long, value_parser = |s: &str| s.parse::<Side>())]
+        viewer: Option<Side>,
+    },
     /// Turn an adopted worktree into a managed one (counts toward the cap)
     Adopt { sel: String },
     /// Remove a worktree (dry run unless --force; the branch is kept)
@@ -232,6 +245,14 @@ fn main() -> Result<()> {
                     c.branch.as_deref().unwrap_or("detached")
                 )
             })?;
+        }
+        Cmd::Layout {
+            sel,
+            all: _,
+            viewer,
+        } => {
+            let l = hub.layout(cli.project.as_deref(), sel.as_deref(), viewer)?;
+            print(j, &serde_json::json!({ "layout": l }), || print!("{l}"))?;
         }
         Cmd::Where => {
             let c = hub.where_()?;

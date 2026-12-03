@@ -1102,6 +1102,105 @@ impl Hub {
         )
     }
 
+    /// Managed worktrees of every project (or one), in a stable order, with
+    /// their Zellij tab names (unique across the whole set).
+    fn zellij_tabs(&self, project: Option<&str>) -> Result<Vec<(String, Worktree)>> {
+        let names: Vec<String> = match project {
+            Some(p) => vec![self.project(Some(p))?.0],
+            None => self.cfg.projects.keys().cloned().collect(),
+        };
+        let mut all = vec![];
+        for n in names {
+            all.extend(self.state.list(&n)?.into_iter().filter(|w| w.managed));
+        }
+        all.sort_by_key(|w| (w.project.clone(), w.side, w.id));
+        let tn = crate::zellij::tab_names(&all);
+        Ok(tn.into_iter().zip(all).collect())
+    }
+
+    fn tab_spec(&self, name: String, w: Worktree) -> crate::zellij::TabSpec {
+        let sc = self
+            .cfg
+            .projects
+            .get(&w.project)
+            .and_then(|p| p.side(w.side));
+        crate::zellij::TabSpec {
+            name,
+            watch_cmd: sc.and_then(|s| s.watch_cmd.clone()),
+            // PATH lines only for WSL; server_prelude may reference credentials
+            prelude: match w.side {
+                Side::Wsl => self.cfg.wsl_prelude.clone(),
+                Side::Server => vec![],
+            },
+            wt: w,
+        }
+    }
+
+    /// Zellij KDL layout: one worktree (`sel`), or every managed worktree when
+    /// `sel` is None (focus on the active one). `viewer` overrides `[zellij].viewer`.
+    pub fn layout(
+        &self,
+        project: Option<&str>,
+        sel: Option<&str>,
+        viewer: Option<Side>,
+    ) -> Result<String> {
+        let viewer = viewer.unwrap_or(self.cfg.zellij.viewer);
+        let (tabs, focus) = match sel {
+            Some(sel) => {
+                let w = self.resolve(project, sel)?;
+                let all = self.zellij_tabs(None)?;
+                let name = all
+                    .iter()
+                    .find(|(_, x)| x.id == w.id)
+                    .map(|(n, _)| n.clone())
+                    .unwrap_or_else(|| {
+                        crate::zellij::tab_names(std::slice::from_ref(&w)).remove(0)
+                    });
+                let id = w.id;
+                (vec![self.tab_spec(name, w)], Some(id))
+            }
+            None => {
+                let tabs: Vec<_> = self
+                    .zellij_tabs(project)?
+                    .into_iter()
+                    .map(|(n, w)| self.tab_spec(n, w))
+                    .collect();
+                if tabs.is_empty() {
+                    bail!("no managed worktrees to lay out");
+                }
+                (tabs, self.state.active()?)
+            }
+        };
+        Ok(crate::zellij::render(
+            &tabs,
+            focus,
+            viewer,
+            &self.cfg.zellij,
+            &self.cfg.wsl_host,
+        ))
+    }
+
+    /// Cheap snapshot for the Zellij plugin: DB + /proc only (no git, no ssh).
+    pub fn zellij_status(&self) -> Result<crate::zellij::ZellijStatus> {
+        let mut tabs = vec![];
+        for (tab, w) in self.zellij_tabs(None)? {
+            tabs.push(crate::zellij::TabMap {
+                validation: self.state.last_report(w.id)?.map(|r| r.status),
+                tab,
+                project: w.project,
+                worktree_id: w.id,
+                side: w.side,
+                branch: w.branch,
+            });
+        }
+        Ok(crate::zellij::ZellijStatus {
+            active: self.state.active()?,
+            heavy_running: self.heavy_running()?,
+            max_heavy_jobs: self.cfg.max_heavy_jobs,
+            tabs,
+        })
+    }
+
     pub fn report(&self, project: Option<&str>, sel: &str) -> Result<Option<Report>> {
         let w = self.resolve(project, sel)?;
         self.state.last_report(w.id)
@@ -1160,6 +1259,45 @@ mod tests {
         .unwrap();
         let hub = Hub::new(cfg, &t.path().join("state")).unwrap();
         Fx { _t: t, hub, repo }
+    }
+
+    #[test]
+    fn zellij_layout_and_status_follow_hub_state() {
+        let f = fx_with(3, "watch_cmd = \"npx vitest\"\n");
+        let a = f
+            .hub
+            .create(None, "a", Side::Server, Origin::Agent)
+            .unwrap();
+        let b = f
+            .hub
+            .create(None, "b", Side::Server, Origin::Agent)
+            .unwrap();
+        f.hub.use_(None, "b").unwrap();
+        // one worktree, default viewer (wsl) -> ssh into the server alias
+        let l = f.hub.layout(None, Some("a"), None).unwrap();
+        assert_eq!(l.matches("    tab name=").count(), 1);
+        assert!(l.contains("tab name=\"a\" focus=true {"));
+        assert!(l.contains("\"-t\" \"homelab\""));
+        assert!(l.contains("npx vitest"));
+        // all, viewed from the server: local cwd, focus on the active one
+        let l = f.hub.layout(None, None, Some(Side::Server)).unwrap();
+        assert_eq!(l.matches("    tab name=").count(), 2);
+        assert!(l.contains(&format!(
+            "tab name=\"b\" cwd={:?} focus=true {{",
+            b.worktree.path
+        )));
+        assert!(l.contains(&format!("tab name=\"a\" cwd={:?} {{", a.worktree.path)));
+        assert!(!l.contains("ssh"));
+        let st = f.hub.zellij_status().unwrap();
+        assert_eq!(st.active, Some(b.worktree.id));
+        assert_eq!(st.max_heavy_jobs, 2);
+        let tabs: Vec<_> = st
+            .tabs
+            .iter()
+            .map(|t| (t.tab.as_str(), t.worktree_id))
+            .collect();
+        assert_eq!(tabs, vec![("a", a.worktree.id), ("b", b.worktree.id)]);
+        assert!(st.tabs.iter().all(|t| t.validation.is_none()));
     }
 
     #[test]

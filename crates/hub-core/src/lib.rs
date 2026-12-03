@@ -7,3 +7,4 @@ pub mod hub;
 pub mod model;
 pub mod monitor;
 pub mod state;
+pub mod zellij;

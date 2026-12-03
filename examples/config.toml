@@ -57,3 +57,12 @@ validate = [
   # production build: catches bundler/SSR breakage that tsc+tests miss (deps bumps); runs in the same scope limits
   { name = "build", cmd = "npm run build" },
 ]
+# Zellij "tests" pane (starts suspended: Enter to run)
+watch_cmd = "npx vitest --maxWorkers=2"
+
+# Zellij layouts (`hw layout`) + zellij-hub plugin; every key optional (defaults shown)
+[zellij]
+viewer = "wsl"            # side where Zellij runs
+server_host = "homelab"   # ssh alias reaching the server from that side (VS Code Remote-SSH)
+plugin = "file:~/.config/zellij/plugins/zellij-hub.wasm"
+hub_url = "https://homelab.tail108b7d.ts.net:8796"

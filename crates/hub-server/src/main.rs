@@ -485,6 +485,53 @@ async fn base_update(
     .await??;
     Ok(Json(v))
 }
+#[derive(Deserialize, Default)]
+struct LayoutQuery {
+    #[serde(default)]
+    viewer: Option<Side>,
+}
+
+/// KDL as text/plain so `curl … > hub.kdl` works.
+async fn layout_text(
+    h: Shared,
+    p: Option<String>,
+    sel: Option<String>,
+    viewer: Option<Side>,
+) -> Response {
+    let r = tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
+        let hub = h.lock().map_err(|_| anyhow::anyhow!("hub lock poisoned"))?;
+        hub.layout(p.as_deref(), sel.as_deref(), viewer)
+    })
+    .await
+    .map_err(anyhow::Error::from)
+    .and_then(|r| r);
+    match r {
+        Ok(l) => ([("content-type", "text/plain; charset=utf-8")], l).into_response(),
+        Err(e) => ApiError(e).into_response(),
+    }
+}
+async fn layout_one(
+    State(h): State<Shared>,
+    Path((p, sel)): Path<(String, String)>,
+    Query(q): Query<LayoutQuery>,
+) -> Response {
+    layout_text(h, Some(p), Some(sel), q.viewer).await
+}
+async fn layout_project(
+    State(h): State<Shared>,
+    Path(p): Path<String>,
+    Query(q): Query<LayoutQuery>,
+) -> Response {
+    layout_text(h, Some(p), None, q.viewer).await
+}
+async fn layout_all(State(h): State<Shared>, Query(q): Query<LayoutQuery>) -> Response {
+    layout_text(h, None, None, q.viewer).await
+}
+/// Polled by the Zellij plugin every ~5 s: DB + /proc only.
+async fn zellij_status(State(h): State<Shared>) -> ApiResult {
+    blocking(h, |h| h.zellij_status()).await
+}
+
 async fn active(State(h): State<Shared>) -> ApiResult {
     blocking(h, |h| h.where_()).await
 }
@@ -494,6 +541,10 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/health", get(health))
         .route("/api/projects", get(projects))
         .route("/api/active", get(active))
+        .route("/api/zellij/status", get(zellij_status))
+        .route("/api/zellij/layout", get(layout_all))
+        .route("/api/projects/{p}/layout", get(layout_project))
+        .route("/api/projects/{p}/worktrees/{sel}/layout", get(layout_one))
         .route("/api/projects/{p}/worktrees", get(ls).post(create))
         .route("/api/projects/{p}/sync", post(sync))
         .route("/api/projects/{p}/use", post(use_))

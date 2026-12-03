@@ -32,6 +32,9 @@ pub struct Config {
     pub pc_code: String,
     #[serde(default)]
     pub projects: BTreeMap<String, ProjectCfg>,
+    /// Zellij layouts + status plugin (`hw layout`)
+    #[serde(default)]
+    pub zellij: crate::zellij::ZellijCfg,
 }
 
 fn default_pc_code() -> String {
@@ -200,6 +203,9 @@ pub struct SideCfg {
     /// key loaded into that agent (default: first IdentityFile of `ssh -G <origin host>`)
     #[serde(default)]
     pub ssh_key: Option<String>,
+    /// tests watch command for the Zellij layout's "tests" pane (pane starts suspended)
+    #[serde(default)]
+    pub watch_cmd: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]

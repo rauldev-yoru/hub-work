@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/hub-core", "crates/hub-cli", "crates/hub-server"]
+# wasm32-wasip1 plugin with its own lockfile: `cd crates/zellij-hub && cargo build --release`
+exclude = ["crates/zellij-hub"]
 
 [workspace.package]
 version = "0.1.0"

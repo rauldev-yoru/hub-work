@@ -57,6 +57,33 @@ enum Cmd {
         #[arg(long)]
         discard: bool,
     },
+    /// Run the side's `validate` checks in the worktree and store a report (exit 1 if any fails)
+    Validate { sel: String },
+    /// Show the last validation report
+    Report { sel: String },
+}
+
+fn print_report(r: &hub_core::model::Report) {
+    println!(
+        "report {} for #{} @ {}: {}",
+        r.id,
+        r.worktree_id,
+        r.head.as_deref().unwrap_or("?"),
+        r.status
+    );
+    for c in &r.checks {
+        println!(
+            "  {} {:<8} exit {:<3} {:>7.1}s  {}",
+            if c.ok { "✔" } else { "✘" },
+            c.name,
+            c.code,
+            c.duration_ms as f64 / 1000.0,
+            c.cmd
+        );
+    }
+    for c in r.checks.iter().filter(|c| !c.ok) {
+        println!("--- {} (tail) ---\n{}", c.name, c.tail.trim_end());
+    }
 }
 
 fn home() -> PathBuf {
@@ -195,6 +222,20 @@ fn main() -> Result<()> {
         } => {
             let m = hub.rm(p, &sel, force, discard)?;
             print(j, &serde_json::json!({ "message": m }), || println!("{m}"))?;
+        }
+        Cmd::Validate { sel } => {
+            let r = hub.validate(p, &sel)?;
+            print(j, &r, || print_report(&r))?;
+            if r.status != "ok" {
+                std::process::exit(1);
+            }
+        }
+        Cmd::Report { sel } => {
+            let r = hub.report(p, &sel)?;
+            print(j, &r, || match &r {
+                Some(r) => print_report(r),
+                None => println!("no report yet"),
+            })?;
         }
     }
     Ok(())

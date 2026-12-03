@@ -154,6 +154,30 @@ async fn update(State(h): State<Shared>, Path((p, sel)): Path<(String, String)>)
     })
     .await
 }
+/// Registers a `running` report under the lock, then runs the checks on a
+/// blocking thread without holding the hub (they take minutes). Poll GET .../report.
+async fn validate(State(h): State<Shared>, Path((p, sel)): Path<(String, String)>) -> ApiResult {
+    let job = {
+        let hub = h.clone();
+        tokio::task::spawn_blocking(move || {
+            let h = hub
+                .lock()
+                .map_err(|_| anyhow::anyhow!("hub lock poisoned"))?;
+            h.validate_start(Some(&p), &sel)
+        })
+        .await??
+    };
+    let id = job.report_id;
+    tokio::task::spawn_blocking(move || {
+        if let Err(e) = job.run() {
+            eprintln!("validate report {id}: {e:#}");
+        }
+    });
+    Ok(Json(json!({ "report_id": id, "status": "running" })))
+}
+async fn report(State(h): State<Shared>, Path((p, sel)): Path<(String, String)>) -> ApiResult {
+    blocking(h, move |h| h.report(Some(&p), &sel)).await
+}
 async fn active(State(h): State<Shared>) -> ApiResult {
     blocking(h, |h| h.where_()).await
 }
@@ -178,6 +202,8 @@ pub fn router(hub: Hub) -> Router {
         .route("/api/projects/{p}/worktrees/{sel}/dev/stop", post(dev_stop))
         .route("/api/projects/{p}/worktrees/{sel}/dev/log", get(dev_log))
         .route("/api/projects/{p}/worktrees/{sel}/update", post(update))
+        .route("/api/projects/{p}/worktrees/{sel}/validate", post(validate))
+        .route("/api/projects/{p}/worktrees/{sel}/report", get(report))
         .fallback_service(tower_http::services::ServeDir::new(web_dir()).fallback(
             tower_http::services::ServeFile::new(web_dir().join("index.html")),
         ))
@@ -203,7 +229,13 @@ async fn main() -> anyhow::Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".local/state/hub-work"));
     let addr = std::env::var("HUB_WORK_ADDR").unwrap_or_else(|_| "127.0.0.1:8795".into());
-    let app = router(Hub::new(Config::load(&cfg)?, &state)?);
+    let hub = Hub::new(Config::load(&cfg)?, &state)?;
+    // runs live in this process: any left `running` died with the previous one
+    let n = hub.state.interrupt_running()?;
+    if n > 0 {
+        eprintln!("marked {n} unfinished validation(s) as interrupted");
+    }
+    let app = router(hub);
     let l = tokio::net::TcpListener::bind(&addr).await?;
     eprintln!("hub-server listening on http://{addr}");
     axum::serve(l, app)

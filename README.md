@@ -76,7 +76,23 @@ cd web && npm ci && npm run build && rm -rf ~/.local/share/hub-work/web && cp -r
 
 Clave por lado `validate = [{ name, cmd }, …]`. Cada check corre con `timeout 1800` en el worktree (en server con `server_prelude`). La API registra el reporte `running` y ejecuta fuera del lock del hub; la web hace polling, muestra badge (validado ✔ / ✘ / validando…) con detalle desplegable y botón **Validar**. Al reiniciar `hub-server`, los `running` huérfanos pasan a `interrupted`.
 
-Flujo cron (deps/vulns): tras el push de la rama → `hw new <rama> --side server --origin cron && hw validate <rama>`; el reporte queda en la web.
+Flujo cron (deps/vulns), 100% en el server (la PC puede estar apagada):
+
+```
+git -C <clon-server> fetch -q origin main            # el hub nunca hace fetch; el cron sí, solo en el clon del server
+hw new rh/deps/bump-YYYYMMDD --side server --origin cron --from origin/main   # rama NUEVA si no existe
+# en el worktree: rm -rf node_modules && npm ci && npm install --save-exact <pkg>@<ver>
+hw validate rh/deps/bump-YYYYMMDD
+hw capture rh/deps/bump-YYYYMMDD                     # change set = git diff HEAD (trackeados) guardado por el hub
+```
+
+## Change sets y "Promover a WSL"
+
+- `hw capture <sel>` guarda el diff en `<state>/changesets/*.patch` + tabla `changesets`; `hw changeset <sel> [--diff]`.
+- API: `POST /api/projects/{p}/worktrees/{sel}/capture`, `GET .../changeset`, `GET /api/changesets/{id}/diff`, `POST .../promote` (`{"at_base": bool}`).
+- `hw promote <sel> [--at-base]`: con WSL online, crea la misma rama en un worktree gestionado de WSL desde su `main` local **sin fetch**; si ese `main` no contiene la base del cambio, se detiene (hacer fetch/pull en WSL) o, con `--at-base`, parte del commit exacto si existe allí. Aplica con `git apply --3way` y deja todo **sin commitear**. Rechaza si la rama o el path ya existen; si el patch no aplica, borra lo que creó.
+- Web: la tarjeta muestra **Cambio listo: N archivos** con **Ver diff** y **Promover a WSL**. Plugin: `hw_capture`, `hw_changeset`, `hw_promote`.
+- `wsl_host = "local"` ejecuta el lado WSL en la misma máquina (tests).
 
 
 ## Heavy-job limit, queue and resource containment

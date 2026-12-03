@@ -377,7 +377,7 @@ impl Hub {
             .context("no dev_cmd configured for this side")?;
         let cmd = ProjectCfg::fill(cmd, &w.path, w.port);
         let cmd = match &sc.limits {
-            Some(l) => l.wrap(&cmd),
+            Some(l) => l.wrap(&cmd, Some(&format!("hub-dev-{}", w.id))),
             None => cmd,
         };
         let (n, max) = (self.heavy_running()?, self.cfg.max_heavy_jobs);
@@ -411,9 +411,9 @@ impl Hub {
         let out = git_out(
             &*self.exec(w.side),
             &format!(
-                "f=\"$HOME/.local/state/hub-work/dev/{id}.pid\"; \
-                 if [ -f \"$f\" ] && kill -0 \"$(cat \"$f\")\" 2>/dev/null; then kill -TERM -- -\"$(cat \"$f\")\"; rm -f \"$f\"; echo stopped; \
-                 else rm -f \"$f\"; echo not-running; fi",
+                "f=\"$HOME/.local/state/hub-work/dev/{id}.pid\"; s=not-running; \
+                 if [ -f \"$f\" ] && kill -0 \"$(cat \"$f\")\" 2>/dev/null; then kill -TERM -- -\"$(cat \"$f\")\"; s=stopped; fi; rm -f \"$f\"; \
+                 if systemctl --user is-active -q hub-dev-{id}.scope 2>/dev/null; then systemctl --user stop hub-dev-{id}.scope && s=stopped; fi; echo $s",
                 id = w.id
             ),
         )?;
@@ -505,7 +505,10 @@ impl ValidateJob {
             st.report_current(self.report_id, &c.name)?;
             let t = std::time::Instant::now();
             let inner = match &self.limits {
-                Some(l) => l.wrap(&c.cmd),
+                Some(l) => l.wrap(
+                    &c.cmd,
+                    Some(&format!("hub-val-{}-{}", self.report_id, done.len())),
+                ),
                 None => c.cmd.clone(),
             };
             let script = format!(
@@ -589,7 +592,7 @@ impl Hub {
 
     /// Heavy jobs in flight: running validations + hub dev servers alive on the server.
     pub fn heavy_running(&self) -> Result<usize> {
-        let mut n = self.state.running_reports()?.len();
+        let mut devs = std::collections::BTreeSet::new();
         if let Ok(rd) = std::fs::read_dir(self.state_dir.join("dev")) {
             for e in rd.flatten() {
                 let p = e.path();
@@ -597,12 +600,52 @@ impl Hub {
                     let pid = std::fs::read_to_string(&p).unwrap_or_default();
                     let pid = pid.trim();
                     if !pid.is_empty() && Path::new(&format!("/proc/{pid}")).exists() {
-                        n += 1;
+                        devs.insert(
+                            p.file_stem()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .into_owned(),
+                        );
                     }
                 }
             }
         }
-        Ok(n)
+        // dev scopes outlive hub-server restarts (their launcher shell doesn't)
+        for d in self.server_slice_dirs() {
+            if let Ok(rd) = std::fs::read_dir(d) {
+                for e in rd.flatten() {
+                    let n = e.file_name().to_string_lossy().into_owned();
+                    if let Some(id) = n
+                        .strip_prefix("hub-dev-")
+                        .and_then(|r| r.strip_suffix(".scope"))
+                    {
+                        devs.insert(id.to_string());
+                    }
+                }
+            }
+        }
+        Ok(self.state.running_reports()?.len() + devs.len())
+    }
+
+    /// cgroup dirs of the server-side heavy slice(s) for this user manager.
+    fn server_slice_dirs(&self) -> Vec<PathBuf> {
+        let me = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+        let Some(rel) = me.lines().find_map(|l| l.strip_prefix("0::")) else {
+            return vec![];
+        };
+        let Some(i) = rel.find(".service/").filter(|_| rel.contains("/user@")) else {
+            return vec![];
+        };
+        let base = format!("/sys/fs/cgroup{}", &rel[..i + ".service".len()]);
+        let mut v: Vec<PathBuf> = self
+            .cfg
+            .projects
+            .values()
+            .filter_map(|p| p.server.as_ref()?.limits.as_ref())
+            .map(|l| Path::new(&base).join(crate::config::slice_path(&l.slice)))
+            .collect();
+        v.dedup();
+        v
     }
 
     /// Promote the oldest queued validation if a slot is free (scheduler tick).

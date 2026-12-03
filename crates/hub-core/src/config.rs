@@ -55,6 +55,17 @@ fn default_heavy() -> usize {
     2
 }
 
+/// cgroup path of a user slice relative to the user manager: `a-b.slice` →
+/// `a.slice/a-b.slice` (systemd nests dash-separated slice names).
+pub fn slice_path(slice: &str) -> String {
+    let stem = slice.strip_suffix(".slice").unwrap_or(slice);
+    let parts: Vec<&str> = stem.split('-').collect();
+    (1..=parts.len())
+        .map(|i| format!("{}.slice", parts[..i].join("-")))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 impl Limits {
     fn props(pairs: &[(&str, Option<String>)]) -> String {
         pairs
@@ -69,15 +80,16 @@ impl Limits {
 
     /// Shell prefix that runs a command inside a transient scope of the slice.
     /// Falls back to plain `nice` when systemd-run is unusable on that side.
-    pub fn prefix(&self) -> String {
+    pub fn prefix(&self, unit: Option<&str>) -> String {
         let p = Self::props(&[
             ("MemoryHigh", self.memory_high.clone()),
             ("MemoryMax", self.memory_max.clone()),
             ("CPUQuota", self.cpu_quota.clone()),
             ("IOWeight", self.io_weight.map(|w| w.to_string())),
         ]);
+        let u = unit.map(|u| format!(" --unit={u}")).unwrap_or_default();
         format!(
-            "systemd-run --user --scope --quiet --collect --slice={s}{p} nice -n {n}",
+            "systemd-run --user --scope --quiet --collect{u} --slice={s}{p} nice -n {n}",
             s = self.slice,
             n = self.nice
         )
@@ -107,13 +119,14 @@ impl Limits {
         )
     }
 
-    /// Wrap `bash -c <cmd>`: scope when systemd-run works, else nice only.
-    pub fn wrap(&self, cmd: &str) -> String {
+    /// Wrap `bash -c <cmd>`: scope (named `unit` when given, so it can be
+    /// found/stopped later) when systemd-run works, else nice only.
+    pub fn wrap(&self, cmd: &str, unit: Option<&str>) -> String {
         let c = crate::exec::q(cmd);
         format!(
             "{setup}; if systemd-run --user --scope --quiet --collect true >/dev/null 2>&1; then {pre} bash -c {c}; else nice -n {n} bash -c {c}; fi",
             setup = if self.slice_setup().is_empty() { "true".into() } else { self.slice_setup() },
-            pre = self.prefix(),
+            pre = self.prefix(unit),
             n = self.nice
         )
     }
@@ -283,11 +296,20 @@ node_modules = "hardlink"
         assert!(w.contain_external);
         let l = w.limits.as_ref().unwrap();
         assert_eq!(
-            l.prefix(),
+            l.prefix(None),
             "systemd-run --user --scope --quiet --collect --slice=hub-heavy.slice -p MemoryHigh=6G -p MemoryMax=8G -p CPUQuota=600% -p IOWeight=50 nice -n 10"
         );
         assert!(l.slice_setup().contains("hub-heavy.slice MemoryMax=12G"));
+        assert!(l
+            .wrap("x", Some("hub-dev-3"))
+            .contains("--unit=hub-dev-3 --slice"));
         assert_eq!(Config::parse(OK).unwrap().max_heavy_jobs, 2);
+    }
+
+    #[test]
+    fn nested_slice_path() {
+        assert_eq!(slice_path("hub-heavy.slice"), "hub.slice/hub-heavy.slice");
+        assert_eq!(slice_path("x.slice"), "x.slice");
     }
 
     #[test]

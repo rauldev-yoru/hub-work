@@ -404,6 +404,10 @@ async fn main() -> anyhow::Result<()> {
     let n = hub.state.interrupt_running()?;
     if n > 0 {
         eprintln!("marked {n} unfinished validation(s) as interrupted");
+        // their check scopes survive the restart: stop the orphans (server side)
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "stop", "hub-val-*.scope"])
+            .status();
     }
     let shared: Shared = Arc::new(Mutex::new(hub));
     // queued validations survive restarts: start them as slots allow

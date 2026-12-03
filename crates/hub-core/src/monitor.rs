@@ -174,6 +174,28 @@ pub fn group(procs: &[Proc], roots: &[Root]) -> Vec<Group> {
             g.oldest = p.clone();
         }
     }
+    // label with the most specific process: skip shell wrappers when possible
+    for g in m.values_mut() {
+        let shell = |c: &str| {
+            let b = c.split_whitespace().next().unwrap_or("");
+            matches!(
+                b.rsplit('/').next().unwrap_or(b),
+                "sh" | "bash" | "zsh" | "dash"
+            )
+        };
+        if shell(&g.oldest.cmdline) {
+            if let Some(p) = procs
+                .iter()
+                .filter(|p| g.pids.contains(&p.pid) && !shell(&p.cmdline))
+                .max_by_key(|p| p.elapsed_s)
+            {
+                g.oldest = Proc {
+                    pid: g.oldest.pid,
+                    ..p.clone()
+                };
+            }
+        }
+    }
     let mut v: Vec<Group> = m.into_values().collect();
     v.sort_by_key(|g| (g.worktree_id, g.kind));
     v
@@ -752,6 +774,7 @@ mod tests {
         let (_t, h, id) = hub();
         let roots = h.roots().unwrap();
         let ps = vec![
+            proc(9, 31, "/wt/a", "zsh -c cd /wt/a && npm run tsc"),
             proc(10, 30, "/wt/a", "npm run tsc"),
             proc(11, 29, "/wt/a", "sh -c tsc --noEmit"),
             proc(
@@ -772,9 +795,11 @@ mod tests {
         assert_eq!(g.len(), 1);
         assert_eq!(
             (g[0].worktree_id, g[0].kind, g[0].oldest.pid),
-            (id, "tsc", 10)
+            (id, "tsc", 9)
         );
-        assert_eq!(g[0].pids.len(), 3);
+        // key stays on the oldest pid, label on the first non-shell command
+        assert_eq!(g[0].oldest.cmdline, "npm run tsc");
+        assert_eq!(g[0].pids.len(), 4);
         let res = |groups: Vec<Group>| ScanResult {
             sides: vec![
                 SideScan {

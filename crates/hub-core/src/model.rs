@@ -99,6 +99,12 @@ pub struct WorktreeView {
     pub head: Option<String>,
     pub unpushed: Option<u32>,
     pub active: bool,
+    /// dev server port is listening on that side
+    pub dev_running: bool,
+    pub app_url: Option<String>,
+    pub editor_url: Option<String>,
+    pub can_dev: bool,
+    pub can_update: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

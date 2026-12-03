@@ -41,6 +41,15 @@ pub struct SideCfg {
     /// commands run inside a new worktree after creation
     #[serde(default)]
     pub setup: Vec<String>,
+    /// dev server command; placeholders {path} {port}
+    pub dev_cmd: Option<String>,
+    /// URL of the running dev server; placeholders {port}
+    pub app_url: Option<String>,
+    /// editor deep link; placeholders {path}
+    pub editor_url: Option<String>,
+    /// allow `update` (fetch + ff-only). Off for WSL: fetching there is Raul's.
+    #[serde(default)]
+    pub update: bool,
 }
 
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Default)]
@@ -60,6 +69,11 @@ fn default_wsl_host() -> String {
 }
 
 impl ProjectCfg {
+    pub fn fill(t: &str, path: &str, port: Option<u16>) -> String {
+        t.replace("{path}", path)
+            .replace("{port}", &port.map(|p| p.to_string()).unwrap_or_default())
+    }
+
     pub fn side(&self, side: Side) -> Option<&SideCfg> {
         match side {
             Side::Server => self.server.as_ref(),

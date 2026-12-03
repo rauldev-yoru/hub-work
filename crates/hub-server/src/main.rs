@@ -116,6 +116,44 @@ async fn rm(
     })
     .await
 }
+#[derive(Deserialize)]
+struct LogQuery {
+    #[serde(default = "default_lines")]
+    lines: usize,
+}
+fn default_lines() -> usize {
+    200
+}
+
+async fn dev_start(State(h): State<Shared>, Path((p, sel)): Path<(String, String)>) -> ApiResult {
+    blocking(h, move |h| {
+        h.dev_start(Some(&p), &sel).map(|m| json!({ "message": m }))
+    })
+    .await
+}
+async fn dev_stop(State(h): State<Shared>, Path((p, sel)): Path<(String, String)>) -> ApiResult {
+    blocking(h, move |h| {
+        h.dev_stop(Some(&p), &sel).map(|m| json!({ "message": m }))
+    })
+    .await
+}
+async fn dev_log(
+    State(h): State<Shared>,
+    Path((p, sel)): Path<(String, String)>,
+    Query(q): Query<LogQuery>,
+) -> ApiResult {
+    blocking(h, move |h| {
+        h.dev_log(Some(&p), &sel, q.lines.min(2000))
+            .map(|m| json!({ "log": m }))
+    })
+    .await
+}
+async fn update(State(h): State<Shared>, Path((p, sel)): Path<(String, String)>) -> ApiResult {
+    blocking(h, move |h| {
+        h.update(Some(&p), &sel).map(|m| json!({ "message": m }))
+    })
+    .await
+}
 async fn active(State(h): State<Shared>) -> ApiResult {
     blocking(h, |h| h.where_()).await
 }
@@ -133,7 +171,23 @@ pub fn router(hub: Hub) -> Router {
             "/api/projects/{p}/worktrees/{sel}",
             axum::routing::delete(rm),
         )
+        .route(
+            "/api/projects/{p}/worktrees/{sel}/dev/start",
+            post(dev_start),
+        )
+        .route("/api/projects/{p}/worktrees/{sel}/dev/stop", post(dev_stop))
+        .route("/api/projects/{p}/worktrees/{sel}/dev/log", get(dev_log))
+        .route("/api/projects/{p}/worktrees/{sel}/update", post(update))
+        .fallback_service(tower_http::services::ServeDir::new(web_dir()).fallback(
+            tower_http::services::ServeFile::new(web_dir().join("index.html")),
+        ))
         .with_state(Arc::new(Mutex::new(hub)))
+}
+
+fn web_dir() -> PathBuf {
+    std::env::var_os("HUB_WORK_WEB")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".local/share/hub-work/web"))
 }
 
 fn home() -> PathBuf {

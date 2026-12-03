@@ -115,19 +115,41 @@ pub struct Status {
 
 /// Status for many worktree paths in a single round-trip.
 pub fn status_many(ex: &dyn Exec, paths: &[String]) -> Result<Vec<Status>> {
-    let mut script = String::new();
-    for p in paths {
-        let p = qp(p);
-        script.push_str(&format!(
-            "echo @@; if git -C {p} rev-parse --git-dir >/dev/null 2>&1; then \
+    let script: String = paths.iter().map(|p| status_snippet(p)).collect();
+    let out = run(ex, &script)?;
+    Ok(parse_status_many(&out))
+}
+
+fn status_snippet(p: &str) -> String {
+    let p = qp(p);
+    format!(
+        "echo @@; if git -C {p} rev-parse --git-dir >/dev/null 2>&1; then \
 echo head=$(git -C {p} rev-parse --short HEAD 2>/dev/null); \
 echo dirty=$(git -C {p} status --porcelain --untracked-files=normal | wc -l); \
 echo unpushed=$(git -C {p} rev-list --count HEAD --not --remotes 2>/dev/null || echo 0); \
 else echo missing; fi\n"
-        ));
+    )
+}
+
+/// Status for many paths plus the set of TCP ports listening on that side, in one round-trip.
+pub fn status_and_ports(
+    ex: &dyn Exec,
+    paths: &[String],
+) -> Result<(Vec<Status>, std::collections::HashSet<u16>)> {
+    let mut script = String::new();
+    for p in paths {
+        script.push_str(&status_snippet(p));
     }
+    script.push_str("echo @@PORTS; ss -ltnH 2>/dev/null | awk '{print $4}'\n");
     let out = run(ex, &script)?;
-    Ok(parse_status_many(&out))
+    let (st, ports) = out.split_once("@@PORTS\n").unwrap_or((&out, ""));
+    Ok((parse_status_many(st), parse_ports(ports)))
+}
+
+pub fn parse_ports(s: &str) -> std::collections::HashSet<u16> {
+    s.lines()
+        .filter_map(|l| l.trim().rsplit(':').next()?.parse().ok())
+        .collect()
 }
 
 pub fn parse_status_many(out: &str) -> Vec<Status> {
@@ -160,6 +182,12 @@ pub fn parse_status_many(out: &str) -> Vec<Status> {
 mod tests {
     use super::*;
     use crate::exec::LocalExec;
+
+    #[test]
+    fn parses_ports() {
+        let p = parse_ports("0.0.0.0:3100\n[::]:8795\n*:22\n127.0.0.1:x\n");
+        assert!(p.contains(&3100) && p.contains(&8795) && p.contains(&22) && p.len() == 3);
+    }
 
     #[test]
     fn parses_porcelain() {

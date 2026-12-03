@@ -130,7 +130,8 @@ impl Hub {
                 continue;
             }
             let paths: Vec<String> = mine.iter().map(|w| w.path.clone()).collect();
-            let sts = match git::status_many(&*self.exec(side), &paths) {
+            let sc = p.side(side);
+            let sts = match git::status_and_ports(&*self.exec(side), &paths) {
                 Ok(s) => Some(s),
                 Err(e) if is_offline(&e) => {
                     offline.push(side);
@@ -139,7 +140,12 @@ impl Hub {
                 Err(e) => return Err(e),
             };
             for (i, w) in mine.into_iter().enumerate() {
-                let st = sts.as_ref().and_then(|s| s.get(i));
+                let st = sts.as_ref().and_then(|s| s.0.get(i));
+                let listening = |port: Option<u16>| {
+                    port.zip(sts.as_ref())
+                        .is_some_and(|(p, s)| s.1.contains(&p))
+                };
+                let tpl = |t: Option<&String>| t.map(|t| ProjectCfg::fill(t, &w.path, w.port));
                 let health = match st {
                     None => Health::Offline,
                     Some(s) if s.missing => Health::Missing,
@@ -152,6 +158,11 @@ impl Hub {
                     head: st.and_then(|s| s.head.clone()),
                     unpushed: st.filter(|s| !s.missing).map(|s| s.unpushed),
                     active: active == Some(w.id),
+                    dev_running: w.managed && listening(w.port),
+                    app_url: w.port.and(sc.and_then(|s| tpl(s.app_url.as_ref()))),
+                    editor_url: sc.and_then(|s| tpl(s.editor_url.as_ref())),
+                    can_dev: w.managed && sc.is_some_and(|s| s.dev_cmd.is_some()),
+                    can_update: sc.is_some_and(|s| s.update),
                 });
             }
         }
@@ -335,6 +346,108 @@ impl Hub {
             let _ = std::fs::remove_file(self.state_dir.join("active.json"));
         }
         Ok(format!("removed {label} (branch kept)"))
+    }
+}
+
+impl Hub {
+    fn side_wt(
+        &self,
+        project: Option<&str>,
+        sel: &str,
+    ) -> Result<(Worktree, crate::config::SideCfg)> {
+        let (name, p) = self.project(project)?;
+        let w = self.resolve(Some(&name), sel)?;
+        let sc = p.side(w.side).context("side not configured")?.clone();
+        Ok((w, sc))
+    }
+
+    /// Start the dev server detached (own process group); logs go to the side's state dir.
+    pub fn dev_start(&self, project: Option<&str>, sel: &str) -> Result<String> {
+        let (w, sc) = self.side_wt(project, sel)?;
+        if !w.managed {
+            bail!("adopt #{} first: dev servers need an assigned port", w.id);
+        }
+        let cmd = sc
+            .dev_cmd
+            .as_ref()
+            .context("no dev_cmd configured for this side")?;
+        let cmd = ProjectCfg::fill(cmd, &w.path, w.port);
+        let port = w.port.unwrap_or(0);
+        let ex = self.exec(w.side);
+        let busy = git_out(&*ex, &format!("ss -ltnH 'sport = :{port}' | wc -l"))?;
+        if busy.trim() != "0" {
+            bail!("port {port} is already listening on {}", w.side);
+        }
+        git_out(
+            &*ex,
+            &format!(
+                "d=\"$HOME/.local/state/hub-work/dev\"; mkdir -p \"$d\"; cd {p}; \
+                 setsid nohup bash -c {c} >\"$d/{id}.log\" 2>&1 </dev/null & echo $! >\"$d/{id}.pid\"",
+                p = qp(&w.path),
+                c = crate::exec::q(&cmd),
+                id = w.id
+            ),
+        )?;
+        Ok(format!(
+            "dev server for #{} starting on port {port} ({})",
+            w.id, w.side
+        ))
+    }
+
+    pub fn dev_stop(&self, project: Option<&str>, sel: &str) -> Result<String> {
+        let (w, _) = self.side_wt(project, sel)?;
+        let out = git_out(
+            &*self.exec(w.side),
+            &format!(
+                "f=\"$HOME/.local/state/hub-work/dev/{id}.pid\"; \
+                 if [ -f \"$f\" ] && kill -0 \"$(cat \"$f\")\" 2>/dev/null; then kill -TERM -- -\"$(cat \"$f\")\"; rm -f \"$f\"; echo stopped; \
+                 else rm -f \"$f\"; echo not-running; fi",
+                id = w.id
+            ),
+        )?;
+        Ok(format!("#{}: {}", w.id, out.trim()))
+    }
+
+    pub fn dev_log(&self, project: Option<&str>, sel: &str, lines: usize) -> Result<String> {
+        let (w, _) = self.side_wt(project, sel)?;
+        git_out(
+            &*self.exec(w.side),
+            &format!(
+                "tail -n {lines} \"$HOME/.local/state/hub-work/dev/{}.log\" 2>/dev/null || true",
+                w.id
+            ),
+        )
+    }
+
+    /// Fetch + fast-forward. Only where the side allows it (server clone).
+    pub fn update(&self, project: Option<&str>, sel: &str) -> Result<String> {
+        let (w, sc) = self.side_wt(project, sel)?;
+        if !sc.update {
+            bail!(
+                "update is disabled on {} (fetch/merge there is done by Raul)",
+                w.side
+            );
+        }
+        let branch = w
+            .branch
+            .as_deref()
+            .context("detached worktree: nothing to update")?;
+        let ex = self.exec(w.side);
+        let st = git::status_many(&*ex, std::slice::from_ref(&w.path))?.remove(0);
+        if st.dirty {
+            bail!("#{} has local changes; not updating", w.id);
+        }
+        let out = git_out(
+            &*ex,
+            &format!(
+                "git -C {r} fetch -q origin {b} && git -C {p} merge -q --ff-only {u} && git -C {p} rev-parse --short HEAD",
+                r = qp(&sc.repo_path),
+                p = qp(&w.path),
+                b = crate::exec::q(branch),
+                u = crate::exec::q(&format!("origin/{branch}"))
+            ),
+        )?;
+        Ok(format!("#{} at {}", w.id, out.trim()))
     }
 }
 

@@ -48,3 +48,15 @@ cargo build --release   # target/release/hw
 ```
 
 Licencia: MIT OR Apache-2.0.
+
+## Web (Fase 3)
+
+`web/` (React + Vite + Tailwind, dark). `hub-server` sirve el build desde `~/.local/share/hub-work/web` (`HUB_WORK_WEB`); en el homelab se expone con `tailscale serve --bg --https=8796 http://127.0.0.1:8795`.
+
+- Contexto activo, worktrees por lado (server / WSL), crear desde rama existente, activar, gestionar externos.
+- Dev server: levantar/parar (proceso desacoplado, log en `~/.local/state/hub-work/dev/<id>.log` del lado), logs en vivo, abrir app.
+- VS Code por deep link (`editor_url`), actualizar (fetch + ff-only; solo donde `update = true`).
+
+```
+cd web && npm ci && npm run build && rm -rf ~/.local/share/hub-work/web && cp -r dist ~/.local/share/hub-work/web
+```

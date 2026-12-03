@@ -98,6 +98,18 @@ def _rm(params, **_):
     return _out(_call("DELETE", f"/api/projects/{_project(params)}/worktrees/{sel}{q}"))
 
 
+def _sel(params) -> str:
+    return urllib.parse.quote(str(params["sel"]), safe="")
+
+
+def _validate(params, **_):
+    return _out(_call("POST", f"/api/projects/{_project(params)}/worktrees/{_sel(params)}/validate"))
+
+
+def _report(params, **_):
+    return _out(_call("GET", f"/api/projects/{_project(params)}/worktrees/{_sel(params)}/report"))
+
+
 _PROJECT = {"type": "string", "description": "Project name (default: active project)."}
 TOOLS = [
     ("hw_status", _status, "List the project's worktrees (side server|wsl, branch, port, health clean/dirty/missing/offline, unpushed commits) plus the active one.",
@@ -112,6 +124,10 @@ TOOLS = [
      {"project": _PROJECT}, []),
     ("hw_rm", _rm, "Remove a worktree (branch is kept). Without force it is a dry run. Only pass force=true after Raul explicitly approved removing that worktree. Dirty/unpushed worktrees are always refused.",
      {"sel": {"type": "string"}, "force": {"type": "boolean"}, "project": _PROJECT}, ["sel"]),
+    ("hw_validate", _validate, "Start the configured validation checks (e.g. tsc, lint, tests) in a worktree. Runs in the background and returns report_id with status running; poll hw_report until status is ok/fail.",
+     {"sel": {"type": "string", "description": "Worktree id or branch name."}, "project": _PROJECT}, ["sel"]),
+    ("hw_report", _report, "Last validation report of a worktree: status running|ok|fail|interrupted, HEAD validated, and per check exit code, duration and output tail.",
+     {"sel": {"type": "string", "description": "Worktree id or branch name."}, "project": _PROJECT}, ["sel"]),
 ]
 
 

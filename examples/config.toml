@@ -28,3 +28,9 @@ dev_cmd = "npm run dev -- -p {port}"
 app_url = "http://homelab.tail108b7d.ts.net:{port}"
 editor_url = "vscode://vscode-remote/ssh-remote+homelab{path}"
 update = true
+# `hw validate`: run in the worktree in order; output tail + exit code stored per check
+validate = [
+  { name = "tsc", cmd = "npm run tsc" },
+  { name = "lint", cmd = "npm run lint" },
+  { name = "test", cmd = "npx vitest run --reporter=dot" },
+]

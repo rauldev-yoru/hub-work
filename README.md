@@ -19,6 +19,7 @@ Web (F3)      Plugin Hermes (F2)
 | `hw new <rama> --side wsl\|server [--origin raul\|agent\|cron]` | Worktree desde rama existente (nunca hace fetch) + `node_modules` por hardlink |
 | `hw use <id\|rama>` / `hw where` | Contexto activo (`~/.local/state/hub-work/active.json`) |
 | `hw adopt <id>` | Un `adopted` pasa a gestionado (respeta el tope) |
+| `hw validate <id\|rama>` / `hw report <id\|rama>` | Corre los checks `validate` del lado (tsc, lint, tests…) en el worktree; guarda reporte (exit, duración, últimas 80 líneas) en SQLite. `validate` sale con 1 si algo falla |
 | `hw rm <id> [--force] [--discard]` | Sin `--force` = dry run. Con cambios sin commitear o sin push lo rechaza salvo `--discard`. La rama nunca se borra |
 
 Todos aceptan `--json`. Config: `~/.config/hub-work/config.toml` (ejemplo en `examples/config.toml`).
@@ -33,11 +34,13 @@ Unit systemd de usuario (`deploy/hub-server.service`), escucha en `127.0.0.1:879
 | GET / POST | `/api/projects/{p}/worktrees` | listar / crear `{branch, side, origin}` |
 | POST | `/api/projects/{p}/sync`, `/use`, `/adopt` | `{sel}` en use/adopt |
 | DELETE | `/api/projects/{p}/worktrees/{sel}?force=&discard=` | dry run sin `force` |
+| POST | `/api/projects/{p}/worktrees/{sel}/validate` | arranca en segundo plano → `{report_id, status: running}` |
+| GET | `/api/projects/{p}/worktrees/{sel}/report` | último reporte (`running`/`ok`/`fail`/`interrupted`) |
 
 ## Plugin de Hermes (`hermes-plugin/hub-work`)
 
 - Hook `pre_llm_call`: inyecta el worktree activo en cada turno (lee `active.json`, sin red).
-- Tools `hw_status`, `hw_use`, `hw_new`, `hw_sync`, `hw_rm` (el agente no tiene `discard`).
+- Tools `hw_status`, `hw_use`, `hw_new`, `hw_sync`, `hw_rm` (el agente no tiene `discard`), `hw_validate`, `hw_report`.
 - Instalación: `ln -s $PWD/hermes-plugin/hub-work ~/.hermes/plugins/hub-work && hermes plugins enable hub-work` y reiniciar el gateway.
 
 ## Desarrollo
@@ -60,3 +63,9 @@ Licencia: MIT OR Apache-2.0.
 ```
 cd web && npm ci && npm run build && rm -rf ~/.local/share/hub-work/web && cp -r dist ~/.local/share/hub-work/web
 ```
+
+## Validación (Fase 4)
+
+Clave por lado `validate = [{ name, cmd }, …]`. Cada check corre con `timeout 1800` en el worktree (en server con `server_prelude`). La API registra el reporte `running` y ejecuta fuera del lock del hub; la web hace polling, muestra badge (validado ✔ / ✘ / validando…) con detalle desplegable y botón **Validar**. Al reiniciar `hub-server`, los `running` huérfanos pasan a `interrupted`.
+
+Flujo cron (deps/vulns): tras el push de la rama → `hw new <rama> --side server --origin cron && hw validate <rama>`; el reporte queda en la web.

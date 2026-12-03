@@ -477,7 +477,7 @@ impl ValidateJob {
         for c in &self.checks {
             let t = std::time::Instant::now();
             let script = format!(
-                "cd {p} || exit 97; {{ timeout {CHECK_TIMEOUT} bash -c {c}; }} 2>&1 | tail -n {TAIL_LINES}; exit ${{PIPESTATUS[0]}}",
+                "cd {p} || exit 97; export NO_COLOR=1 FORCE_COLOR=0 CI=1; {{ timeout {CHECK_TIMEOUT} bash -c {c}; }} 2>&1 | tail -n {TAIL_LINES}; exit ${{PIPESTATUS[0]}}",
                 p = qp(&self.path),
                 c = crate::exec::q(&c.cmd)
             );

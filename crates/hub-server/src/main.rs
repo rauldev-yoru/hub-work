@@ -97,7 +97,51 @@ async fn health() -> Json<Value> {
     Json(json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }))
 }
 async fn projects(State(h): State<Shared>) -> ApiResult {
-    blocking(h, |h| Ok(h.cfg.projects.iter().map(|(k, p)| json!({"name": k, "max_worktrees": p.max_worktrees, "sides": Side::ALL.iter().filter(|s| p.side(**s).is_some()).collect::<Vec<_>>()})).collect::<Vec<_>>())).await
+    blocking(h, |h| {
+        let act = h.active_project();
+        Ok(h.cfg
+            .projects
+            .iter()
+            .map(|(k, p)| {
+                json!({
+                    "name": k,
+                    "max_worktrees": p.max_worktrees,
+                    "sides": p.sides(),
+                    "server_clone": p.server_clone.as_str(),
+                    "active": Some(k) == act.as_ref(),
+                })
+            })
+            .collect::<Vec<_>>())
+    })
+    .await
+}
+#[derive(Deserialize)]
+struct ProjectReq {
+    project: String,
+}
+/// Active project (+ its active worktree): web switcher, plugin, Zellij bar.
+async fn active_project(State(h): State<Shared>) -> ApiResult {
+    blocking(h, |h| h.focus()).await
+}
+async fn set_active_project(State(h): State<Shared>, Json(r): Json<ProjectReq>) -> ApiResult {
+    blocking(h, move |h| h.set_active_project(&r.project)).await
+}
+/// Alt+p picker rows (all projects, active first; live health via git status).
+async fn zellij_picker(State(h): State<Shared>) -> ApiResult {
+    blocking(h, |h| h.picker()).await
+}
+async fn layout_base(State(h): State<Shared>) -> Response {
+    let r = tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
+        let hub = h.lock().map_err(|_| anyhow::anyhow!("hub lock poisoned"))?;
+        Ok(hub.layout_base())
+    })
+    .await
+    .map_err(anyhow::Error::from)
+    .and_then(|r| r);
+    match r {
+        Ok(l) => ([("content-type", "text/plain; charset=utf-8")], l).into_response(),
+        Err(e) => ApiError(e).into_response(),
+    }
 }
 async fn ls(State(h): State<Shared>, Path(p): Path<String>) -> ApiResult {
     blocking(h, move |h| h.ls(Some(&p))).await
@@ -541,6 +585,12 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/health", get(health))
         .route("/api/projects", get(projects))
         .route("/api/active", get(active))
+        .route(
+            "/api/active-project",
+            get(active_project).post(set_active_project),
+        )
+        .route("/api/zellij/picker", get(zellij_picker))
+        .route("/api/zellij/layout/base", get(layout_base))
         .route("/api/zellij/status", get(zellij_status))
         .route("/api/zellij/layout", get(layout_all))
         .route("/api/projects/{p}/layout", get(layout_project))
@@ -623,6 +673,33 @@ async fn main() -> anyhow::Result<()> {
         _ => {}
     }
     let shared: Shared = Arc::new(Mutex::new(hub));
+    // config.toml is re-read when it changes (`hw project add/rm`, hand edits);
+    // an invalid file is reported and the running config kept
+    {
+        let h = shared.clone();
+        let path = cfg.clone();
+        tokio::task::spawn_blocking(move || {
+            let mtime = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+            let mut last = mtime(&path);
+            loop {
+                std::thread::sleep(Duration::from_secs(3));
+                let now = mtime(&path);
+                if now == last {
+                    continue;
+                }
+                last = now;
+                match Config::load(&path) {
+                    Ok(c) => {
+                        if let Ok(mut hub) = h.lock() {
+                            hub.cfg = c;
+                            eprintln!("config reloaded from {}", path.display());
+                        }
+                    }
+                    Err(e) => eprintln!("config reload skipped (invalid): {e:#}"),
+                }
+            }
+        });
+    }
     // queued validations survive restarts: start them as slots allow
     {
         let h = shared.clone();

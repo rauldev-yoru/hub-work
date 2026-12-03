@@ -6,8 +6,12 @@ server_prelude = [
   'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="Authorization: Basic $(cat "$HOME/.config/hub-work/git-auth")"',
 ]
 
+# heavy jobs (validations + hub dev servers on the server) at once; extra validations queue (FIFO),
+# extra dev starts are refused with an error
+max_heavy_jobs = 2
+
 [projects.yape]
-max_worktrees = 5
+max_worktrees = 10
 
 [projects.yape.wsl]
 repo_path = "~/Yape/app-yape-empresas-web"
@@ -17,6 +21,9 @@ node_modules = "hardlink"
 dev_cmd = "YAPE_REPO={path} ~/Yape/scripts/yape-dev.sh -p {port}"
 app_url = "http://localhost:{port}"
 editor_url = "vscode://vscode-remote/wsl+Ubuntu{path}"
+# WSL delegates only memory+pids: no cpu_quota/io_weight; external containment off until tested
+limits = { memory_high = "6G", memory_max = "8G", slice_memory_max = "10G" }
+contain_external = false
 
 # read-only clone: push URL DISABLED + pre-commit hook exit 1
 [projects.yape.server]
@@ -28,9 +35,13 @@ dev_cmd = "npm run dev -- -p {port}"
 app_url = "http://homelab.tail108b7d.ts.net:{port}"
 editor_url = "vscode://vscode-remote/ssh-remote+homelab{path}"
 update = true
+# every hub-run heavy job runs in a transient systemd user scope under hub-heavy.slice
+limits = { memory_high = "6G", memory_max = "8G", cpu_quota = "600%", io_weight = 50, slice_memory_max = "12G", slice_cpu_quota = "1000%" }
+# move external tsc/lint/test/build processes (agents, manual runs) found by the scanner into the slice
+contain_external = true
 # `hw validate`: run in the worktree in order; output tail + exit code stored per check
 validate = [
   { name = "tsc", cmd = "npm run tsc" },
   { name = "lint", cmd = "npm run lint" },
-  { name = "test", cmd = "npx vitest run --reporter=dot" },
+  { name = "test", cmd = "npx vitest run --reporter=dot --maxWorkers=4" },
 ]

@@ -77,3 +77,48 @@ cd web && npm ci && npm run build && rm -rf ~/.local/share/hub-work/web && cp -r
 Clave por lado `validate = [{ name, cmd }, …]`. Cada check corre con `timeout 1800` en el worktree (en server con `server_prelude`). La API registra el reporte `running` y ejecuta fuera del lock del hub; la web hace polling, muestra badge (validado ✔ / ✘ / validando…) con detalle desplegable y botón **Validar**. Al reiniciar `hub-server`, los `running` huérfanos pasan a `interrupted`.
 
 Flujo cron (deps/vulns): tras el push de la rama → `hw new <rama> --side server --origin cron && hw validate <rama>`; el reporte queda en la web.
+
+
+## Heavy-job limit, queue and resource containment
+
+- `max_worktrees` (per project) caps managed worktrees (Yape: 10). Idle worktrees only cost disk.
+- `max_heavy_jobs` (global, default 2) caps concurrent **heavy jobs**: running validations
+  plus dev servers started by the hub on the server. When full:
+  - `validate` is **queued** (report status `queued`, FIFO, `queue_position` in the API/UI);
+    hub-server starts it automatically when a slot frees. The queue survives restarts
+    (only `running` rows become `interrupted`).
+  - `dev start` is **refused** with a clear error (a dev server is long-lived; queueing it
+    would start it at a surprising time).
+- Per-side `limits` run every hub job (each check, each dev server) in a transient systemd
+  user scope under `hub-heavy.slice` (named `hub-val-<report>-<n>.scope` / `hub-dev-<id>.scope`):
+  `memory_high`, `memory_max`, `cpu_quota`, `io_weight`, `nice`, plus slice-wide
+  `slice_memory_max` / `slice_memory_high` / `slice_cpu_quota` so the *sum* is bounded.
+  WSL only delegates `memory pids`: use memory limits only there. Falls back to plain `nice`
+  where `systemd-run --user` is unusable.
+- Tool throttles live in the check commands (e.g. `npx vitest run --maxWorkers=4`).
+  Measured on Yape (#19, server): unlimited vitest peak 4.74 GB / 158.7 s →
+  `--maxWorkers=4` + MemoryHigh 6G/MemoryMax 8G/CPUQuota 600% peak 1.63 GB / 185.0 s, no OOM.
+- `contain_external = true` (server): tsc/lint/test/build processes found by the scanner that
+  the hub didn't start (agents, manual runs) are moved into the slice (D-Bus
+  `StartTransientUnit` with their PIDs) — only this user's processes inside its `user@`
+  systemd tree; anything else is shown uncontained.
+
+## Activity monitor
+
+`GET /api/activity` → `{running, queued, recent, heavy_running, max_heavy_jobs, offline, slices}`.
+Sources, merged and de-duplicated per (worktree, kind):
+- `hub`: validations run by the hub. Live output: `GET /api/activity/reports/{id}/log`
+  (tee'd to `~/.local/state/hub-work/runs/<id>.log` on that side).
+- `hook`: the Hermes plugin's `pre_tool_call`/`post_tool_call` on `terminal` report heavy
+  commands whose `cd`/`workdir`/`ssh wsl-pc 'cd …'` targets a known worktree
+  (`POST /api/activity/hook/{start,end}`, roots from `GET /api/activity/roots`). Fire-and-forget
+  threads, 2 s timeouts, never raise. Output tail arrives at the end; background terminal
+  processes have no log file on the local backend, so they show elapsed/ETA and close when
+  the scanner stops seeing them.
+- `scan`: hub-server lists processes on the server and WSL (one `find /proc` round-trip per
+  side, WSL skipped 60 s after an offline) whose cwd is inside a known worktree and whose
+  cmdline is tsc/eslint/vitest/jest/next build…; every 5 s while the web is watching,
+  every 30 s otherwise.
+Progress = elapsed / mean historical duration of the same check kind in the project
+(reports + finished activities); indeterminate without history. Slice usage (memory current/max,
+CPU %, tasks) is reported per side. Plugin tool: `hw_activity`.

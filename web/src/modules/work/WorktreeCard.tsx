@@ -1,0 +1,196 @@
+import { useState } from "react";
+import {
+  Check, ChevronDown, ChevronRight, Code2, Download, ExternalLink, GitBranch, Loader2, Play, Plus, ScrollText,
+  ShieldCheck, Square, Trash2,
+} from "lucide-react";
+import type { Report, WorktreeView } from "../../api";
+import { cn } from "../../lib/cn";
+import { Badge, type Tone } from "../../ui/badge";
+import { Button, LinkButton } from "../../ui/button";
+
+const HEALTH: Record<string, { tone: Tone; label: string }> = {
+  clean: { tone: "ok", label: "limpio" },
+  dirty: { tone: "warn", label: "con cambios" },
+  missing: { tone: "bad", label: "no existe" },
+  offline: { tone: "neutral", label: "offline" },
+};
+const ORIGIN: Record<string, string> = { raul: "Raul", agent: "agente", cron: "cron", adopted: "externo" };
+
+const REPORT: Record<Report["status"], { tone: Tone; label: string }> = {
+  ok: { tone: "ok", label: "validado" },
+  fail: { tone: "bad", label: "validación falló" },
+  running: { tone: "info", label: "validando…" },
+  interrupted: { tone: "neutral", label: "validación interrumpida" },
+};
+
+export type CardActions = {
+  onUse: () => void;
+  onAdopt: () => void;
+  onDev: () => void;
+  onUpdate: () => void;
+  onValidate: () => void;
+  onLog: () => void;
+  onRm: () => void;
+};
+
+export function WorktreeCard({ w, busy, a }: { w: WorktreeView; busy: string | null; a: CardActions }) {
+  const spin = (k: string, icon: React.ReactNode) => (busy === k ? <Loader2 className="animate-spin" /> : icon);
+  const dis = !!busy;
+  const h = HEALTH[w.health] ?? HEALTH.offline;
+  const report = w.report;
+  const name = w.branch ?? `(detached) ${w.path.split("/").pop()}`;
+
+  return (
+    <article
+      className={cn(
+        "relative flex flex-col overflow-hidden rounded-2xl border bg-surface transition-colors",
+        w.active ? "border-accent/60 shadow-[0_0_0_1px_var(--color-accent),0_20px_50px_-30px_var(--color-accent)]" : "border-line",
+      )}
+    >
+      {w.active && <div className="absolute inset-y-0 left-0 w-1 bg-accent" />}
+      <div className="flex flex-col gap-3 p-4 sm:p-5">
+        {/* identity */}
+        <div className="flex items-start gap-3">
+          <div className={cn("mt-0.5 grid size-10 shrink-0 place-items-center rounded-xl border", w.active ? "border-accent/40 bg-accent/15 text-accent-soft" : "border-line bg-surface-2 text-muted")}>
+            <GitBranch className="size-5" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-baseline gap-2">
+              <h3 className="min-w-0 truncate font-mono text-[15px] font-medium" title={name}>{name}</h3>
+              <span className="shrink-0 text-xs text-muted tabular-nums">#{w.id}</span>
+            </div>
+            <div className="mt-0.5 truncate font-mono text-xs text-muted" title={w.path}>
+              {w.head ? <span className="text-ink/70">{w.head}</span> : null}
+              {w.head ? " · " : ""}
+              {w.path}
+            </div>
+          </div>
+        </div>
+
+        {/* status row */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {w.active && <Badge tone="accent" dot>activo</Badge>}
+          <Badge tone={h.tone}>{h.label}</Badge>
+          <Badge>{w.managed ? ORIGIN[w.origin] ?? w.origin : "externo"}</Badge>
+          {!!w.unpushed && <Badge tone="warn">{w.unpushed} sin push</Badge>}
+          {w.port != null && (
+            <Badge tone={w.dev_running ? "ok" : "neutral"} dot={w.dev_running} className="font-mono">
+              :{w.port}{w.dev_running ? " corriendo" : ""}
+            </Badge>
+          )}
+          {/* ── SLOT: validation report badge (ok / fail / running). Rendered from listing.report if present. */}
+          {report && REPORT[report.status] && (
+            <Badge tone={REPORT[report.status].tone} dot className={report.status === "running" ? "animate-pulse" : ""}>
+              {REPORT[report.status].label}
+              {report.checks.length ? ` ${report.checks.filter((c) => c.ok).length}/${report.checks.length}` : ""}
+            </Badge>
+          )}
+        </div>
+        {report && <ReportDetail r={report} />}
+      </div>
+
+      {/* actions: primary left, secondary wrap, destructive isolated at the end */}
+      <div className="mt-auto flex flex-wrap items-center gap-2 border-t border-line bg-surface-2/40 p-3 sm:px-4">
+        {!w.active && (
+          <Button onClick={a.onUse} disabled={dis} className="border-accent/40 text-accent-soft hover:bg-accent/15">
+            {spin(`use${w.id}`, <Check />)} Activar
+          </Button>
+        )}
+        {!w.managed && (
+          <Button onClick={a.onAdopt} disabled={dis} title="Pasa a contar para el tope del proyecto">
+            {spin(`adopt${w.id}`, <Plus />)} Gestionar
+          </Button>
+        )}
+        {w.can_dev && (
+          <Button variant={w.dev_running ? "default" : w.active ? "primary" : "default"} onClick={a.onDev} disabled={dis}>
+            {spin(`dev${w.id}`, w.dev_running ? <Square /> : <Play />)}
+            {w.dev_running ? "Parar" : "Levantar"}
+          </Button>
+        )}
+        {w.can_dev && (
+          <Button onClick={a.onLog}>
+            <ScrollText /> Logs
+          </Button>
+        )}
+        {w.dev_running && w.app_url && (
+          <LinkButton href={w.app_url} target="_blank" rel="noreferrer">
+            <ExternalLink /> Abrir app
+          </LinkButton>
+        )}
+        {w.editor_url && (
+          <LinkButton href={w.editor_url}>
+            <Code2 /> VS Code
+          </LinkButton>
+        )}
+        {w.can_update && w.managed && (
+          <Button onClick={a.onUpdate} disabled={dis} title="fetch + fast-forward">
+            {spin(`upd${w.id}`, <Download />)} Actualizar
+          </Button>
+        )}
+        {w.can_validate && (
+          <Button onClick={a.onValidate} disabled={dis || report?.status === "running"} title="Corre los checks configurados (tsc, lint, tests…)">
+            {spin(`val${w.id}`, <ShieldCheck />)} Validar
+          </Button>
+        )}
+        <span className="flex-1" />
+        <Button variant="ghost" size="icon" className="hover:bg-bad/10 hover:text-bad" onClick={a.onRm} disabled={dis} aria-label="Borrar worktree" title="Borrar worktree">
+          {spin(`rm${w.id}`, <Trash2 />)}
+        </Button>
+      </div>
+    </article>
+  );
+}
+
+const secs = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
+// eslint-disable-next-line no-control-regex
+const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+
+/** Expandable per-check report: summary line → checks → output tail (ANSI stripped). */
+function ReportDetail({ r }: { r: Report }) {
+  const [open, setOpen] = useState(false);
+  const [show, setShow] = useState<string | null>(null);
+  const when = new Date((r.finished_at ?? r.started_at) * 1000).toLocaleString();
+  return (
+    <div className="rounded-xl border border-line bg-bg/40 text-xs">
+      <button
+        className="flex min-h-11 w-full flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2 text-left text-muted hover:text-ink"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+      >
+        {open ? <ChevronDown className="size-4" /> : <ChevronRight className="size-4" />}
+        <span>Reporte #{r.id} · <span className="font-mono">{r.head ?? "?"}</span> · {when}</span>
+        {r.checks.map((c) => (
+          <span key={c.name} className={cn("font-mono", c.ok ? "text-ok" : "text-bad")}>
+            {c.name} {c.ok ? "✔" : "✘"} {secs(c.duration_ms)}
+          </span>
+        ))}
+      </button>
+      {open && (
+        <div className="grid gap-1 border-t border-line px-3 py-2">
+          {r.checks.length === 0 && r.status !== "running" && <div className="text-muted">Sin checks.</div>}
+          {r.checks.map((c) => (
+            <div key={c.name}>
+              <button
+                className="flex min-h-9 w-full flex-wrap items-center gap-2 text-left font-mono hover:text-ink"
+                onClick={() => setShow(show === c.name ? null : c.name)}
+                aria-expanded={show === c.name}
+              >
+                <span className={c.ok ? "text-ok" : "text-bad"}>{c.ok ? "✔" : "✘"}</span>
+                <b>{c.name}</b>
+                <span className="text-muted">exit {c.code} · {secs(c.duration_ms)} · {c.cmd}</span>
+              </button>
+              {show === c.name && (
+                <pre className="mt-1 max-h-80 overflow-auto rounded-lg border border-line bg-bg p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-muted">
+                  {stripAnsi(c.tail) || "(sin salida)"}
+                </pre>
+              )}
+            </div>
+          ))}
+          {r.status === "running" && (
+            <div className="flex items-center gap-2 text-muted"><Loader2 className="size-3.5 animate-spin" /> ejecutando el siguiente check…</div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

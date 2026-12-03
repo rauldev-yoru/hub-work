@@ -16,3 +16,4 @@ serde_json.workspace = true
 axum.workspace = true
 tokio.workspace = true
 tower-http = { version = "0.6", features = ["fs"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }

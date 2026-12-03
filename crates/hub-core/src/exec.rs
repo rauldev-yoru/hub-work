@@ -22,7 +22,7 @@ pub enum ExecError {
     Io(#[from] std::io::Error),
 }
 
-pub trait Exec {
+pub trait Exec: Send {
     /// Run a bash script on this side.
     fn sh(&self, script: &str) -> Result<Output, ExecError>;
     fn host(&self) -> &str;

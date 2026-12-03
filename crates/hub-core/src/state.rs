@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::path::Path;
 
-use crate::model::{Origin, Side, Worktree};
+use crate::model::{CheckResult, Origin, Report, Side, Worktree};
 
 pub struct State {
     conn: Connection,
@@ -35,6 +35,16 @@ CREATE TABLE IF NOT EXISTS active (
   k INTEGER PRIMARY KEY CHECK (k = 1),
   worktree_id INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS reports (
+  id INTEGER PRIMARY KEY,
+  worktree_id INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  head TEXT,
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  checks TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS reports_wt ON reports(worktree_id, id);
 ";
 
 fn now() -> i64 {
@@ -59,6 +69,22 @@ fn row(r: &Row) -> rusqlite::Result<Worktree> {
         created_at: r.get("created_at")?,
     })
 }
+
+fn report_row(r: &Row) -> rusqlite::Result<Report> {
+    let checks: String = r.get("checks")?;
+    Ok(Report {
+        id: r.get("id")?,
+        worktree_id: r.get("worktree_id")?,
+        status: r.get("status")?,
+        head: r.get("head")?,
+        started_at: r.get("started_at")?,
+        finished_at: r.get("finished_at")?,
+        checks: serde_json::from_str::<Vec<CheckResult>>(&checks).unwrap_or_default(),
+    })
+}
+
+/// A `running` report older than this is treated as dead (process gone).
+pub const STALE_SECS: i64 = 2 * 3600;
 
 impl State {
     pub fn open(path: &Path) -> Result<Self> {
@@ -171,6 +197,57 @@ impl State {
         Ok(p)
     }
 
+    pub fn report_start(&self, worktree_id: i64, head: Option<&str>) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO reports (worktree_id, status, head, started_at) VALUES (?1, 'running', ?2, ?3)",
+            params![worktree_id, head, now()],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Store progress; a non-`running` status also stamps finished_at.
+    pub fn report_update(&self, id: i64, status: &str, checks: &[CheckResult]) -> Result<()> {
+        let fin = (status != "running").then(now);
+        self.conn.execute(
+            "UPDATE reports SET status=?2, checks=?3, finished_at=?4 WHERE id=?1",
+            params![id, status, serde_json::to_string(checks)?, fin],
+        )?;
+        Ok(())
+    }
+
+    pub fn report(&self, id: i64) -> Result<Option<Report>> {
+        Ok(self
+            .conn
+            .query_row("SELECT * FROM reports WHERE id=?1", [id], report_row)
+            .optional()?)
+    }
+
+    /// Latest report of a worktree; stale `running` rows read as `interrupted`.
+    pub fn last_report(&self, worktree_id: i64) -> Result<Option<Report>> {
+        let r = self
+            .conn
+            .query_row(
+                "SELECT * FROM reports WHERE worktree_id=?1 ORDER BY id DESC LIMIT 1",
+                [worktree_id],
+                report_row,
+            )
+            .optional()?;
+        Ok(r.map(|mut r| {
+            if r.status == "running" && now() - r.started_at > STALE_SECS {
+                r.status = "interrupted".into();
+            }
+            r
+        }))
+    }
+
+    /// Mark every `running` report as interrupted (the server restarted mid-run).
+    pub fn interrupt_running(&self) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE reports SET status='interrupted', finished_at=?1 WHERE status='running'",
+            [now()],
+        )?)
+    }
+
     pub fn set_active(&self, id: i64) -> Result<()> {
         self.conn.execute(
             "INSERT INTO active (k, worktree_id) VALUES (1, ?1)
@@ -227,6 +304,32 @@ mod tests {
         assert_eq!(s.active().unwrap(), Some(a));
         s.delete(a).unwrap();
         assert_eq!(s.active().unwrap(), None);
+    }
+
+    #[test]
+    fn reports_roundtrip() {
+        let s = State::memory().unwrap();
+        assert!(s.last_report(1).unwrap().is_none());
+        let id = s.report_start(1, Some("abc")).unwrap();
+        let r = s.last_report(1).unwrap().unwrap();
+        assert_eq!((r.status.as_str(), r.finished_at), ("running", None));
+        let c = CheckResult {
+            name: "t".into(),
+            cmd: "true".into(),
+            code: 0,
+            ok: true,
+            duration_ms: 5,
+            tail: String::new(),
+        };
+        s.report_update(id, "ok", std::slice::from_ref(&c)).unwrap();
+        let r = s.report(id).unwrap().unwrap();
+        assert_eq!(r.status, "ok");
+        assert!(r.finished_at.is_some());
+        assert_eq!(r.checks, vec![c]);
+        let id2 = s.report_start(1, None).unwrap();
+        assert_eq!(s.interrupt_running().unwrap(), 1);
+        assert_eq!(s.last_report(1).unwrap().unwrap().id, id2);
+        assert_eq!(s.last_report(1).unwrap().unwrap().status, "interrupted");
     }
 
     #[test]

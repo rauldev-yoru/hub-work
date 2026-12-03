@@ -1,5 +1,5 @@
 use anyhow::{bail, Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -50,6 +50,16 @@ pub struct SideCfg {
     /// allow `update` (fetch + ff-only). Off for WSL: fetching there is Raul's.
     #[serde(default)]
     pub update: bool,
+    /// named checks run by `validate` inside the worktree, in order
+    #[serde(default)]
+    pub validate: Vec<Check>,
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Check {
+    pub name: String,
+    pub cmd: String,
 }
 
 #[derive(Debug, Deserialize, Clone, Copy, PartialEq, Default)]
@@ -138,6 +148,23 @@ node_modules = "hardlink"
         assert_eq!(c.wsl_host, "wsl-pc");
         assert_eq!(p.wsl.as_ref().unwrap().node_modules, NodeModules::Hardlink);
         assert!(p.server.is_none());
+    }
+
+    #[test]
+    fn validate_checks_parse() {
+        let s = format!(
+            "{OK}validate = [{{ name = \"tsc\", cmd = \"npm run tsc\" }}, {{ name = \"lint\", cmd = \"npm run lint\" }}]\n"
+        );
+        let c = Config::parse(&s).unwrap();
+        let v = &c.projects["yape"].wsl.as_ref().unwrap().validate;
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[0].name, "tsc");
+        assert!(Config::parse(OK).unwrap().projects["yape"]
+            .wsl
+            .as_ref()
+            .unwrap()
+            .validate
+            .is_empty());
     }
 
     #[test]

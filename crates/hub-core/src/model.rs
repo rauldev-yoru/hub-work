@@ -105,6 +105,10 @@ pub struct WorktreeView {
     pub editor_url: Option<String>,
     pub can_dev: bool,
     pub can_update: bool,
+    /// configured validate checks exist for this side
+    pub can_validate: bool,
+    /// last validation report, if any
+    pub report: Option<Report>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -116,4 +120,27 @@ pub struct ActiveContext {
     pub path: String,
     pub port: Option<u16>,
     pub host: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CheckResult {
+    pub name: String,
+    pub cmd: String,
+    pub code: i32,
+    pub ok: bool,
+    pub duration_ms: u64,
+    /// last lines of combined stdout+stderr
+    pub tail: String,
+}
+
+/// status: running | ok | fail | interrupted
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Report {
+    pub id: i64,
+    pub worktree_id: i64,
+    pub status: String,
+    pub head: Option<String>,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+    pub checks: Vec<CheckResult>,
 }

@@ -2,10 +2,12 @@ use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-use crate::config::{Config, NodeModules, ProjectCfg};
+use crate::config::{Check, Config, NodeModules, ProjectCfg};
 use crate::exec::{qp, Exec, ExecError, LocalExec, SshExec};
 use crate::git;
-use crate::model::{ActiveContext, Health, Origin, Side, Worktree, WorktreeView};
+use crate::model::{
+    ActiveContext, CheckResult, Health, Origin, Report, Side, Worktree, WorktreeView,
+};
 use crate::state::{NewWt, State};
 
 pub struct Hub {
@@ -163,6 +165,8 @@ impl Hub {
                     editor_url: sc.and_then(|s| tpl(s.editor_url.as_ref())),
                     can_dev: w.managed && sc.is_some_and(|s| s.dev_cmd.is_some()),
                     can_update: sc.is_some_and(|s| s.update),
+                    can_validate: sc.is_some_and(|s| !s.validate.is_empty()),
+                    report: self.state.last_report(w.id)?,
                 });
             }
         }
@@ -451,6 +455,96 @@ impl Hub {
     }
 }
 
+/// Lines of output kept per check.
+pub const TAIL_LINES: usize = 80;
+/// Per-check wall clock limit (seconds).
+pub const CHECK_TIMEOUT: u32 = 1800;
+
+/// A validation run detached from the hub: it opens its own DB handle so the
+/// caller can release the hub (and its lock) while checks run for minutes.
+pub struct ValidateJob {
+    pub report_id: i64,
+    db: PathBuf,
+    exec: Box<dyn Exec>,
+    path: String,
+    checks: Vec<Check>,
+}
+
+impl ValidateJob {
+    pub fn run(self) -> Result<Report> {
+        let st = State::open(&self.db)?;
+        let mut done: Vec<CheckResult> = vec![];
+        for c in &self.checks {
+            let t = std::time::Instant::now();
+            let script = format!(
+                "cd {p} || exit 97; {{ timeout {CHECK_TIMEOUT} bash -c {c}; }} 2>&1 | tail -n {TAIL_LINES}; exit ${{PIPESTATUS[0]}}",
+                p = qp(&self.path),
+                c = crate::exec::q(&c.cmd)
+            );
+            let (code, tail) = match self.exec.sh(&script) {
+                Ok(o) => (o.code, format!("{}{}", o.stdout, o.stderr)),
+                Err(e) => (-1, format!("{e}")),
+            };
+            done.push(CheckResult {
+                name: c.name.clone(),
+                cmd: c.cmd.clone(),
+                code,
+                ok: code == 0,
+                duration_ms: t.elapsed().as_millis() as u64,
+                tail,
+            });
+            st.report_update(self.report_id, "running", &done)?;
+        }
+        let status = if done.iter().all(|c| c.ok) {
+            "ok"
+        } else {
+            "fail"
+        };
+        st.report_update(self.report_id, status, &done)?;
+        st.report(self.report_id)?.context("report vanished")
+    }
+}
+
+impl Hub {
+    /// Register a `running` report and return the job that fills it.
+    /// Refuses while another run of the same worktree is still going.
+    pub fn validate_start(&self, project: Option<&str>, sel: &str) -> Result<ValidateJob> {
+        let (w, sc) = self.side_wt(project, sel)?;
+        if sc.validate.is_empty() {
+            bail!("no `validate` checks configured for the {} side", w.side);
+        }
+        if let Some(r) = self.state.last_report(w.id)? {
+            if r.status == "running" {
+                bail!("#{} is already being validated (report {})", w.id, r.id);
+            }
+        }
+        let ex = self.exec(w.side);
+        let head = git_out(
+            &*ex,
+            &format!("git -C {} rev-parse --short HEAD", qp(&w.path)),
+        )
+        .with_context(|| format!("#{} not usable at {}", w.id, w.path))?;
+        let report_id = self.state.report_start(w.id, Some(head.trim()))?;
+        Ok(ValidateJob {
+            report_id,
+            db: self.state_dir.join("hub.db"),
+            exec: ex,
+            path: w.path,
+            checks: sc.validate,
+        })
+    }
+
+    /// Run every configured check synchronously and return the stored report.
+    pub fn validate(&self, project: Option<&str>, sel: &str) -> Result<Report> {
+        self.validate_start(project, sel)?.run()
+    }
+
+    pub fn report(&self, project: Option<&str>, sel: &str) -> Result<Option<Report>> {
+        let w = self.resolve(project, sel)?;
+        self.state.last_report(w.id)
+    }
+}
+
 fn git_out(ex: &dyn Exec, script: &str) -> Result<String> {
     let o = ex.sh(script)?;
     if !o.ok() {
@@ -483,12 +577,16 @@ mod tests {
     }
 
     fn fx(max: usize) -> Fx {
+        fx_with(max, "")
+    }
+
+    fn fx_with(max: usize, extra: &str) -> Fx {
         let t = tempfile::tempdir().unwrap();
         let repo = t.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         sh(&repo, "git init -q -b main && git -c user.email=a@b -c user.name=t commit -q --allow-empty -m init && git branch a && git branch b && git branch c && git init -q --bare ../origin.git && git remote add origin ../origin.git && git push -q origin --all && mkdir -p node_modules/x && echo 1 > node_modules/x/f && echo node_modules > .git/info/exclude");
         let cfg = Config::parse(&format!(
-            "[projects.p]\nmax_worktrees = {max}\n[projects.p.server]\nrepo_path = {r:?}\nworktree_root = {w:?}\nport_base = 3100\nnode_modules = \"hardlink\"\n",
+            "[projects.p]\nmax_worktrees = {max}\n[projects.p.server]\nrepo_path = {r:?}\nworktree_root = {w:?}\nport_base = 3100\nnode_modules = \"hardlink\"\n{extra}",
             r = repo.to_str().unwrap(),
             w = t.path().join("wt").to_str().unwrap()
         ))
@@ -546,6 +644,47 @@ mod tests {
                 .port,
             Some(3100)
         );
+    }
+
+    #[test]
+    fn validate_runs_checks_and_stores_report() {
+        let f = fx_with(
+            2,
+            "validate = [{ name = \"nm\", cmd = \"test -e node_modules/x/f && echo found\" }, { name = \"boom\", cmd = \"seq 1 200; echo err >&2; exit 4\" }]",
+        );
+        let w = f
+            .hub
+            .create(None, "a", Side::Server, Origin::Cron)
+            .unwrap()
+            .worktree;
+        assert!(f.hub.report(None, "a").unwrap().is_none());
+        let job = f.hub.validate_start(None, "a").unwrap();
+        // a second run is refused while the first one is pending
+        assert!(
+            format!("{:#}", f.hub.validate_start(None, "a").err().unwrap()).contains("already")
+        );
+        let r = job.run().unwrap();
+        assert_eq!(r.status, "fail");
+        assert_eq!(r.worktree_id, w.id);
+        assert!(r.head.is_some() && r.finished_at.is_some());
+        assert_eq!(r.checks.len(), 2);
+        assert!(r.checks[0].ok && r.checks[0].tail.contains("found"));
+        let b = &r.checks[1];
+        assert_eq!((b.ok, b.code), (false, 4));
+        assert!(b.tail.contains("err") && !b.tail.contains("\n100\n"));
+        assert!(b.tail.lines().count() <= TAIL_LINES);
+        // visible through ls and report
+        let l = f.hub.ls(None).unwrap();
+        assert!(l.worktrees[0].can_validate);
+        assert_eq!(l.worktrees[0].report.as_ref().unwrap().id, r.id);
+        assert_eq!(f.hub.report(None, "a").unwrap().unwrap().status, "fail");
+    }
+
+    #[test]
+    fn validate_needs_checks() {
+        let f = fx(2);
+        f.hub.create(None, "a", Side::Server, Origin::Raul).unwrap();
+        assert!(format!("{:#}", f.hub.validate(None, "a").unwrap_err()).contains("no `validate`"));
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use crate::activity::{cd_targets, classify, inside, parse_scan, progress, scan_script, Proc};
 use crate::exec::{q, Exec, ExecError};
 use crate::hub::Hub;
-use crate::model::{Activity, Report, Side, Worktree};
+use crate::model::{Activity, ChangeSet, Report, Side, Worktree};
 use crate::state::{now, NewActivity, STALE_SECS};
 
 /// A background hook activity is closed once the scanner stops seeing it for this long.
@@ -90,7 +90,7 @@ pub struct ScanResult {
 #[derive(Debug, Serialize, Clone)]
 pub struct Item {
     pub key: String,
-    /// validate | tsc | lint | test | build
+    /// validate | promote | tsc | lint | test | build | install
     pub kind: String,
     /// hub (validation run by the hub) | hook (Hermes plugin) | scan (process scanner)
     pub source: String,
@@ -105,6 +105,8 @@ pub struct Item {
     pub started_at: i64,
     pub finished_at: Option<i64>,
     pub elapsed_ms: u64,
+    /// wall time of a finished run (None while running)
+    pub duration_ms: Option<u64>,
     pub expected_ms: Option<u64>,
     pub progress: Option<f64>,
     pub exit_code: Option<i32>,
@@ -533,6 +535,9 @@ impl Hub {
         for a in self.state.activities_running()? {
             running.push(activity_item(&a, wts.get(&a.worktree_id), &mut h, t));
         }
+        for c in self.state.promotes_running()? {
+            running.push(promote_item(&c, wts.get(&c.worktree_id), t));
+        }
         let queued: Vec<Item> = self
             .state
             .queued()?
@@ -547,6 +552,9 @@ impl Hub {
             .collect();
         for r in self.state.reports_recent(10)? {
             recent.push(self.report_item(&r, wts.get(&r.worktree_id), &mut h, t));
+        }
+        for c in self.state.promotes_recent(5)? {
+            recent.push(promote_item(&c, wts.get(&c.worktree_id), t));
         }
         recent.sort_by_key(|i| std::cmp::Reverse(i.finished_at.unwrap_or(i.started_at)));
         recent.truncate(15);
@@ -593,6 +601,7 @@ impl Hub {
             started_at: r.started_at,
             finished_at: fin,
             elapsed_ms: if r.status == "queued" { 0 } else { elapsed },
+            duration_ms: (fin.is_some() && !run && r.status != "queued").then_some(elapsed),
             expected_ms: expected,
             progress: if run {
                 progress(elapsed, expected)
@@ -615,6 +624,44 @@ impl Hub {
             contained: sc.is_some_and(|s| s.limits.is_some()),
             background: true,
         }
+    }
+}
+
+/// "Promover a WSL" run as an activity item (key `promote:<changeset>`).
+fn promote_item(c: &ChangeSet, w: Option<&Worktree>, t: i64) -> Item {
+    let start = c.promote_started.unwrap_or(c.created_at);
+    let run = c.promote_status.as_deref() == Some("running");
+    let elapsed = (c.promote_finished.unwrap_or(t) - start).max(0) as u64 * 1000;
+    Item {
+        key: format!("promote:{}", c.id),
+        kind: "promote".into(),
+        source: "hub".into(),
+        who: None,
+        command: format!("Promover a WSL · {}", c.branch.as_deref().unwrap_or("?")),
+        worktree_id: c.worktree_id,
+        project: w.map(|w| w.project.clone()),
+        branch: c
+            .branch
+            .clone()
+            .or_else(|| w.and_then(|w| w.branch.clone())),
+        side: Some(Side::Wsl),
+        status: c.promote_status.clone().unwrap_or_default(),
+        started_at: start,
+        finished_at: c.promote_finished,
+        elapsed_ms: elapsed,
+        duration_ms: (!run).then_some(elapsed),
+        expected_ms: None,
+        progress: None,
+        exit_code: None,
+        tail: c.promote_message.clone(),
+        live_log: false,
+        queue_position: None,
+        report_id: None,
+        current: if run { c.promote_step.clone() } else { None },
+        checks_done: None,
+        checks_total: None,
+        contained: true,
+        background: true,
     }
 }
 
@@ -646,6 +693,7 @@ fn activity_item(
         started_at: a.started_at,
         finished_at: a.finished_at,
         elapsed_ms: elapsed,
+        duration_ms: (!run).then(|| a.duration_ms.map(|d| d.max(0) as u64).unwrap_or(elapsed)),
         expected_ms: expected,
         progress: if run {
             progress(elapsed, expected)
@@ -758,6 +806,16 @@ mod tests {
         assert_eq!(s.running.len(), 2);
         assert_eq!(s.recent[0].exit_code, Some(2));
         assert_eq!(s.recent[0].tail.as_deref(), Some("err"));
+        assert!(
+            s.recent[0].duration_ms.is_some(),
+            "finished hook item carries duration_ms"
+        );
+        assert!(s.running.iter().all(|i| i.duration_ms.is_none()));
+        // npm ci inside a worktree is tracked (kind install)
+        assert!(h
+            .hook_start(hs("7", "cd /wt/a && npm ci", None))
+            .unwrap()
+            .is_some());
     }
 
     fn proc(pid: u32, e: i64, cwd: &str, cmd: &str) -> Proc {

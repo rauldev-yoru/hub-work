@@ -3,7 +3,8 @@
 use serde::Serialize;
 
 /// Kinds the monitor tracks. Dev servers are deliberately excluded.
-pub const KINDS: [&str; 4] = ["tsc", "lint", "test", "build"];
+/// `install` = npm ci / npm install (cron dependency bumps): contained like the rest.
+pub const KINDS: [&str; 5] = ["tsc", "lint", "test", "build", "install"];
 
 /// Minimal POSIX-ish word splitter (quotes + backslash), good enough for
 /// classifying commands; never fails.
@@ -160,6 +161,7 @@ fn argv_kind(argv: &[String]) -> Option<&'static str> {
         "npm" | "pnpm" | "yarn" | "bun" => match arg(0)? {
             "run" | "run-script" => script_kind(arg(1)?),
             "test" | "t" => Some("test"),
+            "ci" | "install" | "i" | "add" | "clean-install" | "install-clean" => Some("install"),
             "exec" | "x" | "dlx" => argv_kind(&rest[1..]),
             s => (base(w) != "npm").then(|| script_kind(s)).flatten(),
         },
@@ -169,6 +171,11 @@ fn argv_kind(argv: &[String]) -> Option<&'static str> {
             tool_kind(b, &rest[t + 1..]).or_else(|| {
                 // node …/vitest/vitest.mjs, …/typescript/bin/tsc, …/next/dist/bin/next build
                 let p = rest[t].as_str();
+                if p.ends_with("/npm-cli.js") {
+                    let mut v = vec!["npm".to_string()];
+                    v.extend(rest[t + 1..].iter().cloned());
+                    return argv_kind(&v);
+                }
                 if p.contains("/vitest/") || p.contains("/jest/") {
                     Some("test")
                 } else if p.contains("/eslint/") {
@@ -341,6 +348,15 @@ mod tests {
             ("ssh wsl-pc 'cd ~/Yape/wt/x && npx tsc --noEmit'", "tsc"),
             ("bash -lc \"cd /a && npm run lint\"", "lint"),
             ("git status; npx tsc", "tsc"),
+            ("npm ci", "install"),
+            ("rm -rf node_modules && npm ci --no-audit", "install"),
+            ("npm install lodash@4.17.21", "install"),
+            ("npm i -D vitest", "install"),
+            ("pnpm install", "install"),
+            (
+                "node /usr/lib/node_modules/npm/bin/npm-cli.js ci",
+                "install",
+            ),
         ];
         for (c, k) in yes {
             assert_eq!(classify(c), Some(k), "{c}");

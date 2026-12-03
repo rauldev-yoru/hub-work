@@ -132,6 +132,34 @@ pub struct ChangeSet {
     pub promoted_at: Option<i64>,
     /// worktree id created by the promotion
     pub promoted_to: Option<i64>,
+    /// background promotion: running | ok | fail | interrupted (None = never tried)
+    #[serde(default)]
+    pub promote_status: Option<String>,
+    /// current step while running (preflight, worktree, apply, node_modules, setup)
+    #[serde(default)]
+    pub promote_step: Option<String>,
+    #[serde(default)]
+    pub promote_started: Option<i64>,
+    #[serde(default)]
+    pub promote_finished: Option<i64>,
+    /// error (fail) or warnings (ok)
+    #[serde(default)]
+    pub promote_message: Option<String>,
+}
+
+/// One "Actualizar main" attempt on a side (human-only action from the web).
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct BaseUpdate {
+    pub project: String,
+    pub side: Side,
+    pub branch: String,
+    /// updated | up_to_date | needs_passphrase | fail
+    pub status: String,
+    pub old_sha: Option<String>,
+    pub new_sha: Option<String>,
+    /// Spanish message (with git stderr on failure); never contains secrets
+    pub message: Option<String>,
+    pub at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -199,4 +227,7 @@ pub struct Activity {
     /// moved into the hub's resource slice by the scanner
     #[serde(default)]
     pub contained: bool,
+    /// wall time of a finished run (ms precision for hook-recorded runs)
+    #[serde(default)]
+    pub duration_ms: Option<i64>,
 }

@@ -21,6 +21,12 @@ pub struct Config {
     /// extra validations wait in a FIFO queue, extra dev starts are refused
     #[serde(default = "default_heavy")]
     pub max_heavy_jobs: usize,
+    /// change sets kept per project (newest first); older ones are pruned
+    #[serde(default = "default_cs_keep")]
+    pub changesets_keep: usize,
+    /// change sets older than this are pruned (unless their promotion is pending)
+    #[serde(default = "default_cs_days")]
+    pub changesets_max_days: u32,
     #[serde(default)]
     pub projects: BTreeMap<String, ProjectCfg>,
 }
@@ -50,6 +56,12 @@ fn default_slice() -> String {
 }
 fn default_nice() -> i32 {
     10
+}
+fn default_cs_keep() -> usize {
+    20
+}
+fn default_cs_days() -> u32 {
+    30
 }
 fn default_heavy() -> usize {
     2
@@ -170,6 +182,13 @@ pub struct SideCfg {
     /// scanner into the slice (only processes of this user's systemd tree)
     #[serde(default)]
     pub contain_external: bool,
+    /// ssh-agent socket used for git over ssh on this side ("Actualizar main");
+    /// set when GitHub access there is an ssh key with a passphrase
+    #[serde(default)]
+    pub agent_socket: Option<String>,
+    /// key loaded into that agent (default: first IdentityFile of `ssh -G <origin host>`)
+    #[serde(default)]
+    pub ssh_key: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]

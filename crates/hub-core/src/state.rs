@@ -77,6 +77,17 @@ CREATE TABLE IF NOT EXISTS changesets (
   promoted_to INTEGER
 );
 CREATE INDEX IF NOT EXISTS changesets_wt ON changesets(worktree_id, id);
+CREATE TABLE IF NOT EXISTS base_updates (
+  id INTEGER PRIMARY KEY,
+  project TEXT NOT NULL,
+  side TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  status TEXT NOT NULL,
+  old_sha TEXT,
+  new_sha TEXT,
+  message TEXT,
+  at INTEGER NOT NULL
+);
 ";
 
 /// Columns added after the first release (ALTER is idempotent via the error check).
@@ -85,7 +96,21 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE reports ADD COLUMN current_started INTEGER",
     "ALTER TABLE reports ADD COLUMN queued_at INTEGER",
     "ALTER TABLE activities ADD COLUMN contained INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE activities ADD COLUMN started_ms INTEGER",
+    "ALTER TABLE activities ADD COLUMN duration_ms INTEGER",
+    "ALTER TABLE changesets ADD COLUMN promote_status TEXT",
+    "ALTER TABLE changesets ADD COLUMN promote_step TEXT",
+    "ALTER TABLE changesets ADD COLUMN promote_started INTEGER",
+    "ALTER TABLE changesets ADD COLUMN promote_finished INTEGER",
+    "ALTER TABLE changesets ADD COLUMN promote_message TEXT",
 ];
+
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
 
 pub fn now() -> i64 {
     std::time::SystemTime::now()
@@ -144,6 +169,7 @@ fn activity_row(r: &Row) -> rusqlite::Result<Activity> {
         status: r.get("status")?,
         tail: r.get("tail")?,
         contained: r.get::<_, i64>("contained")? != 0,
+        duration_ms: r.get("duration_ms")?,
     })
 }
 
@@ -162,6 +188,11 @@ fn changeset_row(r: &Row) -> rusqlite::Result<ChangeSet> {
         created_at: r.get("created_at")?,
         promoted_at: r.get("promoted_at")?,
         promoted_to: r.get("promoted_to")?,
+        promote_status: r.get("promote_status")?,
+        promote_step: r.get("promote_step")?,
+        promote_started: r.get("promote_started")?,
+        promote_finished: r.get("promote_finished")?,
+        promote_message: r.get("promote_message")?,
     })
 }
 
@@ -450,10 +481,12 @@ impl State {
     pub fn activity_upsert(&self, a: NewActivity) -> Result<i64> {
         let t = now();
         self.conn.execute(
-            "INSERT INTO activities (key, worktree_id, kind, source, who, command, background, started_at, last_seen, status)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'running')
+            "INSERT INTO activities (key, worktree_id, kind, source, who, command, background, started_at, last_seen, status, started_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'running', ?10)
              ON CONFLICT(key) DO UPDATE SET last_seen=excluded.last_seen",
-            params![a.key, a.worktree_id, a.kind, a.source, a.who, a.command, a.background as i64, a.started_at, t],
+            params![a.key, a.worktree_id, a.kind, a.source, a.who, a.command, a.background as i64, a.started_at, t,
+                // started_at may be backdated (scanner: process age); ms precision only when it is "now"
+                if a.started_at == t { now_ms() } else { a.started_at * 1000 }],
         )?;
         Ok(self
             .conn
@@ -479,8 +512,9 @@ impl State {
         tail: Option<&str>,
     ) -> Result<()> {
         self.conn.execute(
-            "UPDATE activities SET status=?2, exit_code=?3, tail=COALESCE(?4, tail), finished_at=?5 WHERE id=?1 AND status='running'",
-            params![id, status, exit_code, tail, now()],
+            "UPDATE activities SET status=?2, exit_code=?3, tail=COALESCE(?4, tail), finished_at=?5,
+               duration_ms=MAX(0, ?6 - COALESCE(started_ms, started_at * 1000)) WHERE id=?1 AND status='running'",
+            params![id, status, exit_code, tail, now(), now_ms()],
         )?;
         Ok(())
     }
@@ -584,6 +618,134 @@ impl State {
                 "SELECT * FROM changesets WHERE worktree_id = ?1 ORDER BY id DESC LIMIT 1",
                 [worktree_id],
                 changeset_row,
+            )
+            .optional()?)
+    }
+
+    /// Mark a promotion as running; false if one is already running for it.
+    pub fn changeset_promote_start(&self, id: i64) -> Result<bool> {
+        Ok(self.conn.execute(
+            "UPDATE changesets SET promote_status='running', promote_step='preflight', promote_started=?2,
+               promote_finished=NULL, promote_message=NULL
+             WHERE id=?1 AND COALESCE(promote_status,'') <> 'running'",
+            params![id, now()],
+        )? == 1)
+    }
+
+    pub fn changeset_promote_step(&self, id: i64, step: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE changesets SET promote_step=?2 WHERE id=?1",
+            params![id, step],
+        )?;
+        Ok(())
+    }
+
+    /// End a promotion: status ok|fail|interrupted, with a message (warnings or error).
+    pub fn changeset_promote_end(
+        &self,
+        id: i64,
+        status: &str,
+        message: Option<&str>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "UPDATE changesets SET promote_status=?2, promote_message=?3, promote_finished=?4, promote_step=NULL WHERE id=?1",
+            params![id, status, message, now()],
+        )?;
+        Ok(())
+    }
+
+    /// Promotions in flight (heavy jobs: they may run `npm ci` on WSL).
+    pub fn promotes_running(&self) -> Result<Vec<ChangeSet>> {
+        let mut st = self.conn.prepare(
+            "SELECT * FROM changesets WHERE promote_status='running' AND promote_started > ?1 ORDER BY id",
+        )?;
+        let v = st
+            .query_map([now() - STALE_SECS], changeset_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// Recently finished promotions (activity history).
+    pub fn promotes_recent(&self, limit: usize) -> Result<Vec<ChangeSet>> {
+        let mut st = self.conn.prepare(
+            "SELECT * FROM changesets WHERE promote_status IN ('ok','fail','interrupted') ORDER BY promote_finished DESC LIMIT ?1",
+        )?;
+        let v = st
+            .query_map([limit as i64], changeset_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    /// Server restarted: running promotions died with it.
+    pub fn interrupt_promotes(&self) -> Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE changesets SET promote_status='interrupted', promote_finished=?1, promote_step=NULL,
+               promote_message='hub-server se reinició durante la promoción: revisa el worktree WSL'
+             WHERE promote_status='running'",
+            [now()],
+        )?)
+    }
+
+    /// Change sets that pruning may delete: beyond the newest `keep` of their
+    /// project OR older than `max_age_s`, and never one whose promotion is
+    /// pending/unknown: running, failed/interrupted, never promoted while its
+    /// worktree still exists, or promoted to a worktree that still exists.
+    pub fn changesets_prunable(&self, keep: usize, max_age_s: i64) -> Result<Vec<ChangeSet>> {
+        let mut st = self.conn.prepare(
+            "SELECT c.* FROM (
+               SELECT c.*, w.project AS project,
+                 ROW_NUMBER() OVER (PARTITION BY COALESCE(w.project, c.worktree_id) ORDER BY c.id DESC) AS rn
+               FROM changesets c LEFT JOIN worktrees w ON w.id = c.worktree_id) c
+             WHERE (c.rn > ?1 OR c.created_at < ?2)
+               AND COALESCE(c.promote_status, '') NOT IN ('running', 'fail', 'interrupted')
+               AND NOT (c.promoted_to IS NULL AND c.project IS NOT NULL)
+               AND NOT (c.promoted_to IS NOT NULL AND EXISTS (SELECT 1 FROM worktrees x WHERE x.id = c.promoted_to))
+             ORDER BY c.id",
+        )?;
+        let v = st
+            .query_map(params![keep as i64, now() - max_age_s], changeset_row)?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(v)
+    }
+
+    pub fn changeset_delete(&self, id: i64) -> Result<()> {
+        self.conn
+            .execute("DELETE FROM changesets WHERE id=?1", [id])?;
+        Ok(())
+    }
+
+    pub fn base_update_insert(&self, u: &crate::model::BaseUpdate) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO base_updates (project, side, branch, status, old_sha, new_sha, message, at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![u.project, u.side.as_str(), u.branch, u.status, u.old_sha, u.new_sha, u.message, u.at],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Last base-branch update attempt per side of a project.
+    pub fn base_update_last(
+        &self,
+        project: &str,
+        side: Side,
+    ) -> Result<Option<crate::model::BaseUpdate>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT * FROM base_updates WHERE project=?1 AND side=?2 ORDER BY id DESC LIMIT 1",
+                params![project, side.as_str()],
+                |r| {
+                    let side: String = r.get("side")?;
+                    Ok(crate::model::BaseUpdate {
+                        project: r.get("project")?,
+                        side: side.parse().unwrap_or(Side::Server),
+                        branch: r.get("branch")?,
+                        status: r.get("status")?,
+                        old_sha: r.get("old_sha")?,
+                        new_sha: r.get("new_sha")?,
+                        message: r.get("message")?,
+                        at: r.get("at")?,
+                    })
+                },
             )
             .optional()?)
     }
@@ -752,6 +914,99 @@ mod tests {
         assert_eq!(c.promoted_to, Some(12));
         assert!(c.promoted_at.is_some());
         assert!(s.last_changeset(8).unwrap().is_none());
+    }
+
+    fn cs(s: &State, wt: i64) -> i64 {
+        s.changeset_insert(NewChangeSet {
+            worktree_id: wt,
+            branch: Some("b"),
+            base: "abc",
+            files: &[],
+            insertions: 0,
+            deletions: 0,
+            bytes: 0,
+            patch_path: "/p",
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn hook_activity_gets_duration_ms() {
+        let s = State::memory().unwrap();
+        let id = s
+            .activity_upsert(NewActivity {
+                key: "hook:k",
+                worktree_id: 1,
+                kind: "tsc",
+                source: "hook",
+                who: None,
+                command: "npx tsc",
+                background: false,
+                started_at: now(),
+            })
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        s.activity_finish(id, "done", Some(0), None).unwrap();
+        let a = s.activity_by_key("hook:k").unwrap().unwrap();
+        let d = a.duration_ms.expect("duration_ms set on finish");
+        assert!((30..5000).contains(&d), "{d}");
+    }
+
+    #[test]
+    fn promote_status_lifecycle() {
+        let s = State::memory().unwrap();
+        let id = cs(&s, 1);
+        assert!(s.changeset_promote_start(id).unwrap());
+        assert!(!s.changeset_promote_start(id).unwrap(), "no double run");
+        assert_eq!(s.promotes_running().unwrap().len(), 1);
+        s.changeset_promote_step(id, "npm ci").unwrap();
+        assert_eq!(
+            s.changeset(id).unwrap().unwrap().promote_step.as_deref(),
+            Some("npm ci")
+        );
+        assert_eq!(s.interrupt_promotes().unwrap(), 1);
+        assert!(s.changeset_promote_start(id).unwrap());
+        s.changeset_promote_end(id, "ok", Some("w")).unwrap();
+        let c = s.changeset(id).unwrap().unwrap();
+        assert_eq!(
+            (c.promote_status.as_deref(), c.promote_step),
+            (Some("ok"), None)
+        );
+        assert!(s.promotes_running().unwrap().is_empty());
+        assert_eq!(s.promotes_recent(5).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn prune_keeps_newest_and_pending_promotes() {
+        let s = State::memory().unwrap();
+        let live = s.insert(nw("/live", true, None)).unwrap();
+        let dest = s.insert(nw("/dest", true, None)).unwrap();
+        // worktree 999 does not exist any more (removed after capture)
+        let gone: Vec<i64> = (0..4).map(|_| cs(&s, 999)).collect();
+        let pending = cs(&s, live); // never promoted, worktree alive → keep
+        let promoted_alive = cs(&s, 999);
+        s.changeset_promoted(promoted_alive, dest).unwrap();
+        let promoted_gone = cs(&s, 999);
+        s.changeset_promoted(promoted_gone, 4242).unwrap();
+        let failed = cs(&s, 999);
+        s.changeset_promote_start(failed).unwrap();
+        s.changeset_promote_end(failed, "fail", Some("x")).unwrap();
+        let ids: Vec<i64> = s
+            .changesets_prunable(2, 30 * 86400)
+            .unwrap()
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        // keep=2 per project bucket: worktree 999 has no project → bucket by worktree id
+        assert!(!ids.contains(&pending));
+        assert!(!ids.contains(&promoted_alive));
+        assert!(!ids.contains(&failed));
+        assert!(ids.contains(&gone[0]) && ids.contains(&gone[3]));
+        assert!(ids.contains(&promoted_gone) || promoted_gone > gone[3]);
+        // nothing old and within keep → nothing
+        assert!(s.changesets_prunable(100, 30 * 86400).unwrap().is_empty());
+        s.changeset_delete(gone[0]).unwrap();
+        assert!(s.changeset(gone[0]).unwrap().is_none());
     }
 
     #[test]

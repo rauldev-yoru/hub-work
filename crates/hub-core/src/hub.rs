@@ -357,14 +357,30 @@ impl Hub {
 
 /// node_modules + setup commands for a freshly created worktree; failures are warnings.
 fn prepare(ex: &dyn Exec, sc: &crate::config::SideCfg, path: &str) -> Vec<String> {
+    prepare_in(ex, sc, path, None)
+}
+
+/// `prepare` with `npm ci` run inside the side's heavy limits (systemd scope
+/// `unit` under the hub slice) when limits are configured.
+fn prepare_in(
+    ex: &dyn Exec,
+    sc: &crate::config::SideCfg,
+    path: &str,
+    unit: Option<&str>,
+) -> Vec<String> {
     let mut warnings = vec![];
+    let ci = "npm ci --no-audit --no-fund >/dev/null";
+    let ci = match (&sc.limits, unit) {
+        (Some(l), Some(u)) => l.wrap(ci, Some(u)),
+        _ => ci.to_string(),
+    };
     if sc.node_modules == NodeModules::Hardlink {
         // Hardlinks are only valid when the branch locks the same deps as the
         // main checkout; otherwise install from the branch's own lockfile.
         let s = format!(
             "if [ ! -e {p}/package-lock.json ] || cmp -s {r}/package-lock.json {p}/package-lock.json; then \
                if [ -d {r}/node_modules ]; then cp -al {r}/node_modules {p}/node_modules; else echo 'no node_modules in repo' >&2; exit 3; fi; \
-             else cd {p} && npm ci --no-audit --no-fund >/dev/null; fi",
+             else cd {p} && {ci}; fi",
             r = qp(&sc.repo_path),
             p = qp(path)
         );
@@ -428,7 +444,8 @@ impl Hub {
         }
         let dir = self.state_dir.join("changesets");
         std::fs::create_dir_all(&dir)?;
-        let f = dir.join(format!("{}-{}.patch", w.id, crate::state::now()));
+        // ms: two captures in the same second must not share (overwrite) a file
+        let f = dir.join(format!("{}-{}.patch", w.id, crate::state::now_ms()));
         std::fs::write(&f, &patch)?;
         let id = self.state.changeset_insert(NewChangeSet {
             worktree_id: w.id,
@@ -440,7 +457,29 @@ impl Hub {
             bytes: patch.len() as u64,
             patch_path: &f.to_string_lossy(),
         })?;
-        self.state.changeset(id)?.context("change set vanished")
+        let c = self.state.changeset(id)?.context("change set vanished")?;
+        if let Err(e) = self.prune_changesets() {
+            eprintln!("change-set pruning: {e:#}");
+        }
+        Ok(c)
+    }
+
+    /// Delete old change sets (row + patch file) per `changesets_keep` /
+    /// `changesets_max_days`; promotions pending or of unknown fate are kept
+    /// (see [`State::changesets_prunable`]). Returns the deleted ids.
+    pub fn prune_changesets(&self) -> Result<Vec<i64>> {
+        let (keep, days) = (self.cfg.changesets_keep, self.cfg.changesets_max_days);
+        let mut gone = vec![];
+        for c in self.state.changesets_prunable(keep, days as i64 * 86400)? {
+            let p = Path::new(&c.patch_path);
+            // only files the hub wrote
+            if p.starts_with(self.state_dir.join("changesets")) {
+                let _ = std::fs::remove_file(p);
+            }
+            self.state.changeset_delete(c.id)?;
+            gone.push(c.id);
+        }
+        Ok(gone)
     }
 
     /// Last change set of a worktree.
@@ -456,10 +495,21 @@ impl Hub {
     }
 
     /// Recreate the last change set of a server worktree as a NEW branch in a
-    /// hub-managed WSL worktree, uncommitted. Never fetches on WSL: the branch
-    /// starts from WSL's local `main` when it contains the change set's base,
-    /// or from the exact base commit when `at_base` and it exists locally.
+    /// hub-managed WSL worktree, uncommitted (synchronous: CLI). The API uses
+    /// [`Hub::promote_start`] + [`PromoteJob::run`] on its own thread.
     pub fn promote(&self, project: Option<&str>, sel: &str, at_base: bool) -> Result<Promoted> {
+        self.promote_start(project, sel, at_base)?.run()
+    }
+
+    /// Validate a promotion and mark it `running` (quick, no ssh); the returned
+    /// job does the WSL work without the hub. Counts as a heavy job (it may run
+    /// `npm ci` on WSL inside the side's limits).
+    pub fn promote_start(
+        &self,
+        project: Option<&str>,
+        sel: &str,
+        at_base: bool,
+    ) -> Result<PromoteJob> {
         let (name, p) = self.project(project)?;
         let w = self.resolve(Some(&name), sel)?;
         if w.side != Side::Server {
@@ -481,15 +531,68 @@ impl Hub {
         let branch = cs.branch.clone().context("change set has no branch name")?;
         let sc = p
             .side(Side::Wsl)
-            .with_context(|| format!("project '{name}' has no wsl side"))?;
+            .with_context(|| format!("project '{name}' has no wsl side"))?
+            .clone();
         let n = self.state.managed_count(&name)?;
         if n >= p.max_worktrees {
             bail!("project '{name}' is at its cap ({n}/{})", p.max_worktrees);
         }
         let patch =
             std::fs::read(&cs.patch_path).with_context(|| format!("reading {}", cs.patch_path))?;
-        let ex = self.exec(Side::Wsl);
-        let (r, b) = (qp(&sc.repo_path), q(&branch));
+        let (h, max) = (self.heavy_running()?, self.cfg.max_heavy_jobs);
+        if h >= max {
+            bail!("límite de trabajos pesados alcanzado ({h}/{max}): espera a que termine una validación o promoción");
+        }
+        if !self.state.changeset_promote_start(cs.id)? {
+            bail!("change set {} is already being promoted", cs.id);
+        }
+        Ok(PromoteJob {
+            changeset_id: cs.id,
+            db: self.state_dir.join("hub.db"),
+            exec: self.exec(Side::Wsl),
+            project: name,
+            sc,
+            cs,
+            branch,
+            at_base,
+            patch,
+        })
+    }
+}
+
+/// A promotion detached from the hub (own DB handle), like [`ValidateJob`].
+pub struct PromoteJob {
+    pub changeset_id: i64,
+    db: PathBuf,
+    exec: Box<dyn Exec>,
+    project: String,
+    sc: crate::config::SideCfg,
+    cs: ChangeSet,
+    branch: String,
+    at_base: bool,
+    patch: Vec<u8>,
+}
+
+impl PromoteJob {
+    /// Run it; the outcome (ok + warnings, or the error) is stored on the change set.
+    pub fn run(self) -> Result<Promoted> {
+        let st = State::open(&self.db)?;
+        let id = self.changeset_id;
+        let r = self.run_inner(&st);
+        match &r {
+            Ok(p) => {
+                let w = (!p.warnings.is_empty()).then(|| p.warnings.join("\n"));
+                st.changeset_promote_end(id, "ok", w.as_deref())?;
+            }
+            Err(e) => st.changeset_promote_end(id, "fail", Some(&format!("{e:#}")))?,
+        }
+        r
+    }
+
+    fn run_inner(&self, st: &State) -> Result<Promoted> {
+        let (sc, cs, branch, ex) = (&self.sc, &self.cs, &self.branch, &*self.exec);
+        let step = |s: &str| st.changeset_promote_step(cs.id, s);
+        let (r, b) = (qp(&sc.repo_path), q(branch));
         let base = q(&format!("{}^{{commit}}", cs.base));
         let main = q(&format!("refs/heads/{PROMOTE_BASE}"));
         let pre = format!(
@@ -500,7 +603,7 @@ impl Hub {
              echo base_exists=$(git -C \"$r\" rev-parse -q --verify {base} >/dev/null && echo 1 || echo 0); \
              echo base_in_main=$(git -C \"$r\" merge-base --is-ancestor {cb} {main} 2>/dev/null && echo 1 || echo 0)",
             root = qp(&sc.worktree_root),
-            dir = sanitize(&branch),
+            dir = sanitize(branch),
             local = q(&format!("refs/heads/{branch}")),
             cb = q(&cs.base),
         );
@@ -512,7 +615,7 @@ impl Hub {
             }
             Err(e) => return Err(e.into()),
         };
-        let path = format!("{}/{}", kv(&out, "root"), sanitize(&branch));
+        let path = format!("{}/{}", kv(&out, "root"), sanitize(branch));
         if kv(&out, "branch_exists") == "1" {
             bail!("branch '{branch}' already exists in WSL: refusing to touch it");
         }
@@ -523,31 +626,33 @@ impl Hub {
         let short = |s: &str| s.chars().take(10).collect::<String>();
         let start = if kv(&out, "base_in_main") == "1" {
             PROMOTE_BASE.to_string()
-        } else if at_base && kv(&out, "base_exists") == "1" {
+        } else if self.at_base && kv(&out, "base_exists") == "1" {
             cs.base.clone()
         } else if kv(&out, "base_exists") == "1" {
             bail!(
-                "WSL {PROMOTE_BASE} ({}) no contiene la base {} del cambio: haz fetch/pull de {PROMOTE_BASE} en tu terminal, o promueve sobre la base exacta (--at-base), que sí existe en WSL",
+                "WSL {PROMOTE_BASE} ({}) no contiene la base {} del cambio: usa 'Actualizar main' (WSL) o haz fetch/pull de {PROMOTE_BASE} en tu terminal, o promueve sobre la base exacta (--at-base), que sí existe en WSL",
                 short(main_sha), short(&cs.base)
             );
         } else {
             bail!(
-                "WSL {PROMOTE_BASE} ({}) está detrás de la base {} del cambio y ese commit no existe en WSL: haz fetch/pull de {PROMOTE_BASE} en tu terminal y reintenta (el hub nunca hace fetch en WSL)",
+                "WSL {PROMOTE_BASE} ({}) está detrás de la base {} del cambio y ese commit no existe en WSL: usa 'Actualizar main' (WSL) o haz fetch/pull de {PROMOTE_BASE} en tu terminal y reintenta (la promoción nunca hace fetch en WSL)",
                 if main_sha.is_empty() { "?".into() } else { short(main_sha) },
                 short(&cs.base)
             );
         };
+        step("worktree")?;
         let pq = qp(&path);
         git_out(
-            &*ex,
+            ex,
             &format!(
                 "git -C {r} worktree add -q --no-track -b {b} {pq} {s}",
                 s = q(&start)
             ),
         )?;
+        step("apply")?;
         let o = ex.sh_input(
             &format!("cd {pq} && git apply --3way --whitespace=nowarn - && git reset -q"),
-            &patch,
+            &self.patch,
         )?;
         if !o.ok() {
             let _ = ex.sh(&format!(
@@ -559,24 +664,22 @@ impl Hub {
                 o.stdout.trim()
             );
         }
-        let port = self.state.free_port(&name, Side::Wsl, sc.port_base)?;
-        let id = self.state.insert(NewWt {
-            project: &name,
+        let port = st.free_port(&self.project, Side::Wsl, sc.port_base)?;
+        let id = st.insert(NewWt {
+            project: &self.project,
             side: Side::Wsl,
-            branch: Some(&branch),
+            branch: Some(branch),
             path: &path,
             origin: Origin::Cron,
             port: Some(port),
             managed: true,
         })?;
-        self.state.changeset_promoted(cs.id, id)?;
-        let warnings = prepare(&*ex, sc, &path);
+        st.changeset_promoted(cs.id, id)?;
+        step("node_modules")?;
+        let warnings = prepare_in(ex, sc, &path, Some(&format!("hub-prom-{}", cs.id)));
         Ok(Promoted {
-            worktree: self.state.get(id)?.context("worktree vanished")?,
-            changeset: self
-                .state
-                .changeset(cs.id)?
-                .context("change set vanished")?,
+            worktree: st.get(id)?.context("worktree vanished")?,
+            changeset: st.changeset(cs.id)?.context("change set vanished")?,
             started_from: start,
             warnings,
         })
@@ -854,7 +957,7 @@ impl Hub {
                 }
             }
         }
-        Ok(self.state.running_reports()?.len() + devs.len())
+        Ok(self.state.running_reports()?.len() + self.state.promotes_running()?.len() + devs.len())
     }
 
     /// cgroup dirs of the server-side heavy slice(s) for this user manager.
@@ -1287,6 +1390,81 @@ mod tests {
             x.hub.promote(None, &w4.id.to_string(), true).unwrap_err()
         )
         .contains("already exists"));
+    }
+
+    #[test]
+    fn promote_job_runs_detached_and_records_status() {
+        let x = px();
+        let w = cron_change(&x, "rh/deps/bump-5");
+        let c = x.hub.capture(None, &w.id.to_string()).unwrap();
+        let job = x.hub.promote_start(None, &w.id.to_string(), false).unwrap();
+        // running + counted as a heavy job; a second start is refused
+        let cs = x.hub.state.changeset(c.id).unwrap().unwrap();
+        assert_eq!(cs.promote_status.as_deref(), Some("running"));
+        assert_eq!(x.hub.heavy_running().unwrap(), 1);
+        assert!(format!(
+            "{:#}",
+            x.hub
+                .promote_start(None, &w.id.to_string(), false)
+                .err()
+                .unwrap()
+        )
+        .contains("already being promoted"));
+        let snap = x.hub.activity_snapshot().unwrap();
+        assert!(snap.running.iter().any(|i| i.kind == "promote"));
+        let p = std::thread::spawn(move || job.run())
+            .join()
+            .unwrap()
+            .unwrap();
+        let cs = x.hub.state.changeset(c.id).unwrap().unwrap();
+        assert_eq!(cs.promote_status.as_deref(), Some("ok"));
+        assert_eq!(cs.promoted_to, Some(p.worktree.id));
+        assert_eq!(x.hub.heavy_running().unwrap(), 0);
+        let snap = x.hub.activity_snapshot().unwrap();
+        let it = snap.recent.iter().find(|i| i.kind == "promote").unwrap();
+        assert_eq!(it.status, "ok");
+        assert!(it.duration_ms.is_some());
+    }
+
+    #[test]
+    fn promote_failure_is_recorded_and_retryable() {
+        let x = px();
+        let up = x.origin.parent().unwrap().join("up");
+        sh(x.origin.parent().unwrap(), "git clone -q origin.git up");
+        sh(&up, "echo d >> notes.txt && git -c user.email=a@b -c user.name=t commit -qam more && git push -q origin main");
+        sh(
+            &x.origin.parent().unwrap().join("server"),
+            "git fetch -q origin main",
+        );
+        let w = cron_change(&x, "rh/deps/bump-6");
+        let c = x.hub.capture(None, &w.id.to_string()).unwrap();
+        assert!(x.hub.promote(None, &w.id.to_string(), false).is_err());
+        let cs = x.hub.state.changeset(c.id).unwrap().unwrap();
+        assert_eq!(cs.promote_status.as_deref(), Some("fail"));
+        assert!(cs.promote_message.unwrap().contains("Actualizar main"));
+        // WSL main updated → retry works
+        sh(&x.wsl, "git pull -q --ff-only origin main");
+        x.hub.promote(None, &w.id.to_string(), false).unwrap();
+    }
+
+    #[test]
+    fn capture_prunes_old_change_sets_but_keeps_pending() {
+        let x = px();
+        let w = cron_change(&x, "rh/deps/bump-7");
+        // three captures of a worktree that is later removed
+        let mut ids = vec![];
+        for i in 0..3 {
+            sh(Path::new(&w.path), &format!("echo {i} >> notes.txt"));
+            ids.push(x.hub.capture(None, &w.id.to_string()).unwrap());
+        }
+        x.hub.state.delete(w.id).unwrap();
+        assert_eq!(x.hub.cfg.changesets_keep, 20);
+        let mut hub = x.hub;
+        hub.cfg.changesets_keep = 1;
+        let gone = hub.prune_changesets().unwrap();
+        assert_eq!(gone, vec![ids[0].id, ids[1].id]);
+        assert!(!Path::new(&ids[0].patch_path).exists());
+        assert!(Path::new(&ids[2].patch_path).exists());
     }
 
     #[test]

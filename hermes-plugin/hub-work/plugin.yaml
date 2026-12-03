@@ -10,6 +10,11 @@ provides_tools:
   - hw_new
   - hw_sync
   - hw_rm
+  - hw_validate
+  - hw_report
+  - hw_activity
 provides_hooks:
   - pre_llm_call
+  - pre_tool_call
+  - post_tool_call
 requires_env: []

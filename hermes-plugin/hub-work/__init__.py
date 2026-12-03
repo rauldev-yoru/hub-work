@@ -3,11 +3,17 @@
 - pre_llm_call: injects the active worktree (read from active.json, no network) so the
   agent knows where "change X" applies without spending tool calls to locate it.
 - hw_* tools: thin wrappers over the hub-server HTTP API (127.0.0.1:8795).
+- pre/post_tool_call on `terminal`: heavy checks (tsc/lint/test/build) run inside a
+  known worktree are reported to the hub's activity monitor. Fire-and-forget on a
+  daemon thread with short timeouts: never raises, never slows or blocks the call.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -65,6 +71,133 @@ def active_context_text(a: dict | None) -> str | None:
             f"without naming a branch, it applies to this worktree. {how}")
 
 
+# ── activity hooks ──────────────────────────────────────────────────────────
+HOOK_TIMEOUT = 2
+_HEAVY = re.compile(r"\b(tsc|eslint|lint|vitest|jest|test|build|typecheck)\b")
+_roots_cache: dict = {"at": 0.0, "roots": [], "wsl_host": "wsl-pc"}
+_pending: set[str] = set()
+_lock = threading.Lock()
+_roots_lock = threading.Lock()
+
+
+def _post_quiet(path: str, body: dict) -> None:
+    try:
+        req = urllib.request.Request(API + path, data=json.dumps(body).encode(), method="POST",
+                                     headers={"content-type": "application/json"})
+        with urllib.request.urlopen(req, timeout=HOOK_TIMEOUT) as r:
+            r.read()
+    except Exception:
+        pass
+
+
+def _roots() -> list[str]:
+    with _roots_lock:  # concurrent hook threads wait for one refresh instead of seeing []
+        if time.time() - _roots_cache["at"] <= 30:
+            return _roots_cache["roots"]
+        _roots_cache["at"] = time.time()  # also throttles retries while the hub is down
+        try:
+            with urllib.request.urlopen(API + "/api/activity/roots", timeout=HOOK_TIMEOUT) as r:
+                d = json.loads(r.read())
+            _roots_cache["roots"] = [x["path"] for x in d.get("roots", [])]
+            _roots_cache["wsl_host"] = d.get("wsl_host") or "wsl-pc"
+        except Exception:
+            pass
+        return _roots_cache["roots"]
+
+
+def _norm(p: str) -> str:
+    m = re.match(r"^/home/[^/]+(/.*)?$", p)
+    return "~" + (m.group(1) or "") if m else p
+
+
+def _mentions_root(command: str, cwd: str | None) -> bool:
+    roots = [_norm(r).rstrip("/") for r in _roots()]
+    hay = [_norm(cwd or "")] + [_norm(t) for t in re.findall(r"[~/][^\s'\";&|)]+", command)]
+    return any(h == r or h.startswith(r + "/") for h in hay for r in roots if r)
+
+
+def _terminal_cwd(task_id: str) -> str | None:
+    try:
+        import sys  # never import here (slow / side effects): only peek if Hermes loaded it
+        tt = sys.modules.get("tools.terminal_tool")
+        if tt is None:
+            return None
+        envs = getattr(tt, "_active_environments", {})
+        env = envs.get(task_id) or envs.get("default")
+        return getattr(env, "cwd", None)
+    except Exception:
+        return None
+
+
+def _who(session_id: str, task_id: str) -> str:
+    sid = session_id or ""
+    if sid.startswith("cron"):
+        return f"cron {sid[:24]}"
+    if task_id and task_id not in (sid, "default"):
+        return f"subagente {task_id[:12]}"
+    return f"agente {sid[:16]}" if sid else "agente"
+
+
+def _bg(fn, *a) -> None:
+    try:
+        threading.Thread(target=fn, args=a, daemon=True, name="hub-work-activity").start()
+    except Exception:
+        pass
+
+
+def _pre_tool_call(tool_name: str = "", args=None, task_id: str = "", session_id: str = "",
+                   tool_call_id: str = "", **_):
+    try:
+        if tool_name != "terminal" or not isinstance(args, dict) or not tool_call_id:
+            return None
+        cmd = str(args.get("command") or "")
+        if not _HEAVY.search(cmd):
+            return None
+        def go():
+            cwd = args.get("workdir") or _terminal_cwd(task_id)
+            if not _mentions_root(cmd, cwd):
+                return
+            with _lock:
+                _pending.add(tool_call_id)
+            _post_quiet("/api/activity/hook/start", {
+                "key": tool_call_id, "command": cmd, "cwd": cwd, "who": _who(session_id, task_id)})
+        _bg(go)
+    except Exception:
+        pass
+    return None
+
+
+def _post_tool_call(tool_name: str = "", args=None, result=None, tool_call_id: str = "", **_):
+    try:
+        if tool_name != "terminal" or not tool_call_id:
+            return None
+
+        def go():
+            for _ in range(20):  # the start POST may still be in flight
+                with _lock:
+                    if tool_call_id in _pending:
+                        _pending.discard(tool_call_id)
+                        break
+                time.sleep(0.1)
+            else:
+                return
+            data = {}
+            try:
+                data = json.loads(result) if isinstance(result, str) else (result or {})
+            except Exception:
+                pass
+            code = data.get("exit_code") if isinstance(data, dict) else None
+            bg = bool((isinstance(args, dict) and args.get("background")) or code is None)
+            out = str(data.get("output", "")) if isinstance(data, dict) else ""
+            _post_quiet("/api/activity/hook/end", {
+                "key": tool_call_id, "exit_code": code, "background": bg,
+                "tail": "\n".join(out.splitlines()[-60:])})
+        _bg(go)
+    except Exception:
+        pass
+    return None
+
+
 def _pre_llm_call(**kwargs):
     text = active_context_text(read_active())
     return {"context": text} if text else None
@@ -110,6 +243,22 @@ def _report(params, **_):
     return _out(_call("GET", f"/api/projects/{_project(params)}/worktrees/{_sel(params)}/report"))
 
 
+def _activity(params, **_):
+    r = _call("GET", "/api/activity")
+    if not r.get("ok") or params.get("full"):
+        return _out(r)
+    d = r["data"]
+
+    def slim(i):
+        keep = ("kind", "source", "who", "status", "worktree_id", "branch", "side", "command", "elapsed_ms",
+                "expected_ms", "progress", "queue_position", "current", "checks_done", "checks_total",
+                "exit_code", "contained", "report_id")
+        return {k: i.get(k) for k in keep if i.get(k) is not None}
+    return _out({"ok": True, "running": [slim(i) for i in d["running"]], "queued": [slim(i) for i in d["queued"]],
+                 "recent": [slim(i) for i in d["recent"][:8]], "heavy": f"{d['heavy_running']}/{d['max_heavy_jobs']}",
+                 "slices": d.get("slices"), "offline": d.get("offline")})
+
+
 _PROJECT = {"type": "string", "description": "Project name (default: active project)."}
 TOOLS = [
     ("hw_status", _status, "List the project's worktrees (side server|wsl, branch, port, health clean/dirty/missing/offline, unpushed commits) plus the active one.",
@@ -124,10 +273,12 @@ TOOLS = [
      {"project": _PROJECT}, []),
     ("hw_rm", _rm, "Remove a worktree (branch is kept). Without force it is a dry run. Only pass force=true after Raul explicitly approved removing that worktree. Dirty/unpushed worktrees are always refused.",
      {"sel": {"type": "string"}, "force": {"type": "boolean"}, "project": _PROJECT}, ["sel"]),
-    ("hw_validate", _validate, "Start the configured validation checks (e.g. tsc, lint, tests) in a worktree. Runs in the background and returns report_id with status running; poll hw_report until status is ok/fail.",
+    ("hw_validate", _validate, "Start the configured validation checks (e.g. tsc, lint, tests) in a worktree. Runs in the background (contained in the hub's resource slice) and returns report_id with status running, or queued + queue_position when the heavy-job limit is reached; poll hw_report until status is ok/fail.",
      {"sel": {"type": "string", "description": "Worktree id or branch name."}, "project": _PROJECT}, ["sel"]),
     ("hw_report", _report, "Last validation report of a worktree: status running|ok|fail|interrupted, HEAD validated, and per check exit code, duration and output tail.",
      {"sel": {"type": "string", "description": "Worktree id or branch name."}, "project": _PROJECT}, ["sel"]),
+    ("hw_activity", _activity, "Heavy work in progress across worktrees (server + WSL): hub validations (running/queued with position), tsc/lint/test/build runs detected from agent terminals or running processes, ETA progress, recent results, heavy-job slots and resource-slice usage. Use before starting heavy work or to report progress.",
+     {"full": {"type": "boolean", "description": "Return the raw API payload (with output tails)."}}, []),
 ]
 
 
@@ -141,3 +292,5 @@ def register(ctx):
             handler=handler,
         )
     ctx.register_hook("pre_llm_call", _pre_llm_call)
+    ctx.register_hook("pre_tool_call", _pre_tool_call)
+    ctx.register_hook("post_tool_call", _post_tool_call)

@@ -19,6 +19,27 @@ export interface WorktreeView {
   editor_url: string | null;
   can_dev: boolean;
   can_update: boolean;
+  can_validate: boolean;
+  report: Report | null;
+}
+
+export interface CheckResult {
+  name: string;
+  cmd: string;
+  code: number;
+  ok: boolean;
+  duration_ms: number;
+  tail: string;
+}
+
+export interface Report {
+  id: number;
+  worktree_id: number;
+  status: "running" | "ok" | "fail" | "interrupted";
+  head: string | null;
+  started_at: number;
+  finished_at: number | null;
+  checks: CheckResult[];
 }
 
 export interface Listing {
@@ -63,4 +84,5 @@ export const api = {
   devStop: (p: string, id: number) => req<Msg>("POST", `${WT(p, id)}/dev/stop`),
   devLog: (p: string, id: number) => req<{ log: string }>("GET", `${WT(p, id)}/dev/log?lines=300`),
   update: (p: string, id: number) => req<Msg>("POST", `${WT(p, id)}/update`),
+  validate: (p: string, id: number) => req<{ report_id: number }>("POST", `${WT(p, id)}/validate`),
 };

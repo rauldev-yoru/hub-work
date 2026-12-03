@@ -2,9 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 import { clsx } from "clsx";
 import {
   Check, Code2, Download, ExternalLink, GitBranch, Laptop, Loader2, Play, Plus, RefreshCw,
-  ScrollText, Server, Square, Star, Trash2, X,
+  ChevronDown, ChevronRight, ScrollText, Server, ShieldCheck, Square, Star, Trash2, X,
 } from "lucide-react";
-import { api, type Listing, type Project, type Side, type WorktreeView } from "./api";
+import { api, type Listing, type Project, type Report, type Side, type WorktreeView } from "./api";
 
 type Toast = { id: number; text: string; bad?: boolean };
 
@@ -48,6 +48,8 @@ export default function App() {
   const [logFor, setLogFor] = useState<WorktreeView | null>(null);
   const [confirmRm, setConfirmRm] = useState<{ wt: WorktreeView; preview: string } | null>(null);
 
+  const anyRunning = !!data?.worktrees.some((w) => w.report?.status === "running");
+
   const toast = useCallback((text: string, bad = false) => {
     const id = Date.now() + Math.random();
     setToasts((t) => [...t, { id, text, bad }]);
@@ -77,9 +79,9 @@ export default function App() {
     if (!project) return;
     localStorage.setItem("hw.project", project);
     refresh();
-    const t = setInterval(refresh, 8000);
+    const t = setInterval(refresh, anyRunning ? 3000 : 8000);
     return () => clearInterval(t);
-  }, [project, refresh]);
+  }, [project, refresh, anyRunning]);
 
   async function run<T>(key: string, fn: () => Promise<T>, ok?: (r: T) => string | undefined) {
     setBusy(key);
@@ -181,6 +183,7 @@ export default function App() {
                     run(`dev${w.id}`, () => (w.dev_running ? api.devStop(project, w.id) : api.devStart(project, w.id)))
                   }
                   onUpdate={() => run(`upd${w.id}`, () => api.update(project, w.id))}
+                  onValidate={() => run(`val${w.id}`, () => api.validate(project, w.id), (r) => `validando #${w.id} (reporte ${r.report_id})`)}
                   onLog={() => setLogFor(w)}
                   onRm={async () => {
                     try {
@@ -280,6 +283,7 @@ function Row(props: {
   onAdopt: () => void;
   onDev: () => void;
   onUpdate: () => void;
+  onValidate: () => void;
   onLog: () => void;
   onRm: () => void;
 }) {
@@ -294,6 +298,7 @@ function Row(props: {
         <Badge className={HEALTH_CLS[w.health]}>{w.health}</Badge>
         <Badge className="border-line text-muted" >{w.managed ? w.origin : "externo"}</Badge>
         {!!w.unpushed && <Badge className="border-warn/30 text-warn">{w.unpushed} sin push</Badge>}
+        {w.report && <ReportBadge r={w.report} />}
         {w.port && (
           <Badge className={w.dev_running ? "border-ok/40 text-ok" : "border-line text-muted"}>
             :{w.port}
@@ -346,10 +351,77 @@ function Row(props: {
             {spin(`upd${w.id}`) ?? <Download className="size-3.5" />} Actualizar
           </Btn>
         )}
+        {w.can_validate && (
+          <Btn onClick={props.onValidate} disabled={!!busy || w.report?.status === "running"}>
+            {spin(`val${w.id}`) ?? <ShieldCheck className="size-3.5" />} Validar
+          </Btn>
+        )}
         <Btn className="ml-auto hover:border-bad/50 hover:text-bad" onClick={props.onRm} disabled={!!busy} title="Borrar worktree">
           {spin(`rm${w.id}`) ?? <Trash2 className="size-3.5" />}
         </Btn>
       </div>
+      {w.report && <ReportDetail r={w.report} />}
+    </div>
+  );
+}
+
+const REPORT_CLS: Record<Report["status"], string> = {
+  ok: "border-ok/40 text-ok",
+  fail: "border-bad/40 text-bad",
+  running: "border-accent/40 text-accent",
+  interrupted: "border-warn/30 text-warn",
+};
+const REPORT_TXT: Record<Report["status"], string> = {
+  ok: "validado ✔",
+  fail: "validación ✘",
+  running: "validando…",
+  interrupted: "validación interrumpida",
+};
+const secs = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
+
+function ReportBadge({ r }: { r: Report }) {
+  return (
+    <Badge className={REPORT_CLS[r.status]}>
+      {r.status === "running" && <Loader2 className="mr-1 inline size-3 animate-spin" />}
+      {REPORT_TXT[r.status]}
+    </Badge>
+  );
+}
+
+function ReportDetail({ r }: { r: Report }) {
+  const [open, setOpen] = useState(false);
+  const [show, setShow] = useState<string | null>(null);
+  const when = new Date((r.finished_at ?? r.started_at) * 1000).toLocaleString();
+  return (
+    <div className="mt-2 rounded-md border border-line bg-bg/40 px-2 py-1.5 text-xs">
+      <button className="flex w-full items-center gap-1.5 text-left text-muted hover:text-ink" onClick={() => setOpen(!open)}>
+        {open ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
+        Reporte #{r.id} · {r.head ?? "?"} · {when} ·{" "}
+        {r.checks.map((c) => (
+          <span key={c.name} className={c.ok ? "text-ok" : "text-bad"}>
+            {c.name} {c.ok ? "✔" : "✘"} {secs(c.duration_ms)}
+          </span>
+        )).reduce<React.ReactNode[]>((a, x, i) => (i ? [...a, " · ", x] : [x]), [])}
+      </button>
+      {open && (
+        <div className="mt-2 grid gap-1">
+          {r.checks.map((c) => (
+            <div key={c.name}>
+              <button className="flex items-center gap-2 font-mono hover:text-ink" onClick={() => setShow(show === c.name ? null : c.name)}>
+                <span className={c.ok ? "text-ok" : "text-bad"}>{c.ok ? "✔" : "✘"}</span>
+                <b>{c.name}</b>
+                <span className="text-muted">exit {c.code} · {secs(c.duration_ms)} · {c.cmd}</span>
+              </button>
+              {show === c.name && (
+                <pre className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap rounded bg-bg p-2 font-mono text-[11px] leading-relaxed text-muted">
+                  {c.tail || "(sin salida)"}
+                </pre>
+              )}
+            </div>
+          ))}
+          {r.status === "running" && <div className="text-muted">ejecutando el siguiente check…</div>}
+        </div>
+      )}
     </div>
   );
 }

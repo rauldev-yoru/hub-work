@@ -109,6 +109,29 @@ pub struct WorktreeView {
     pub can_validate: bool,
     /// last validation report, if any
     pub report: Option<Report>,
+    /// last captured change set (diff of tracked files), if any
+    #[serde(default)]
+    pub changeset: Option<ChangeSet>,
+}
+
+/// A diff captured from a worktree (typically a server cron run) that can be
+/// re-applied elsewhere ("Promover a WSL"). The patch lives in the hub's state dir.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ChangeSet {
+    pub id: i64,
+    pub worktree_id: i64,
+    pub branch: Option<String>,
+    /// full sha the diff applies on (HEAD of the worktree when captured)
+    pub base: String,
+    pub files: Vec<String>,
+    pub insertions: u64,
+    pub deletions: u64,
+    pub bytes: u64,
+    pub patch_path: String,
+    pub created_at: i64,
+    pub promoted_at: Option<i64>,
+    /// worktree id created by the promotion
+    pub promoted_to: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

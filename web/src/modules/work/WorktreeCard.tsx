@@ -1,9 +1,9 @@
 import { useState } from "react";
 import {
   Check, ChevronDown, ChevronRight, Code2, Download, ExternalLink, GitBranch, Loader2, Play, Plus, ScrollText,
-  ShieldCheck, Square, Trash2,
+  FileDiff, Laptop, ShieldCheck, Square, Trash2,
 } from "lucide-react";
-import type { Report, WorktreeView } from "../../api";
+import type { ChangeSet, Report, WorktreeView } from "../../api";
 import { cn } from "../../lib/cn";
 import { Badge, type Tone } from "../../ui/badge";
 import { Button, LinkButton } from "../../ui/button";
@@ -34,9 +34,11 @@ export type CardActions = {
   onValidate: () => void;
   onLog: () => void;
   onRm: () => void;
+  onDiff: () => void;
+  onPromote: () => void;
 };
 
-export function WorktreeCard({ w, busy, a }: { w: WorktreeView; busy: string | null; a: CardActions }) {
+export function WorktreeCard({ w, busy, a, wslOnline = true }: { w: WorktreeView; busy: string | null; a: CardActions; wslOnline?: boolean }) {
   const spin = (k: string, icon: React.ReactNode) => (busy === k ? <Loader2 className="animate-spin" /> : icon);
   const dis = !!busy;
   const h = HEALTH[w.health] ?? HEALTH.offline;
@@ -97,6 +99,17 @@ export function WorktreeCard({ w, busy, a }: { w: WorktreeView; busy: string | n
           </div>
         )}
         {report && report.status !== "queued" && <ReportDetail r={report} />}
+        {w.changeset && (
+          <ChangeSetBox
+            c={w.changeset}
+            canPromote={w.side === "server"}
+            wslOnline={wslOnline}
+            busy={busy}
+            wid={w.id}
+            onDiff={a.onDiff}
+            onPromote={a.onPromote}
+          />
+        )}
       </div>
 
       {/* actions: primary left, secondary wrap, destructive isolated at the end */}
@@ -148,6 +161,44 @@ export function WorktreeCard({ w, busy, a }: { w: WorktreeView; busy: string | n
         </Button>
       </div>
     </article>
+  );
+}
+
+/** "cambio listo": diff captured on the server, ready to be promoted to WSL. */
+function ChangeSetBox(p: {
+  c: ChangeSet; canPromote: boolean; wslOnline: boolean; busy: string | null; wid: number;
+  onDiff: () => void; onPromote: () => void;
+}) {
+  const { c } = p;
+  const promoted = c.promoted_to != null;
+  return (
+    <div className={cn("rounded-xl border p-3 text-xs", promoted ? "border-line bg-bg/40" : "border-accent/40 bg-accent/8")}>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <FileDiff className="size-4 text-accent-soft" />
+        <span className="text-sm font-medium text-ink">
+          Cambio listo: {c.files.length} {c.files.length === 1 ? "archivo" : "archivos"}
+        </span>
+        <span className="font-mono text-ok">+{c.insertions}</span>
+        <span className="font-mono text-bad">−{c.deletions}</span>
+        <span className="text-muted">· base <span className="font-mono">{c.base.slice(0, 10)}</span></span>
+        {promoted && <Badge tone="ok" dot>en WSL #{c.promoted_to}</Badge>}
+      </div>
+      <div className="mt-1 truncate font-mono text-muted" title={c.files.join("\n")}>{c.files.join(" · ")}</div>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <Button onClick={p.onDiff}><FileDiff /> Ver diff</Button>
+        {p.canPromote && !promoted && (
+          <Button
+            variant="primary"
+            onClick={p.onPromote}
+            disabled={!!p.busy || !p.wslOnline}
+            title={p.wslOnline ? "Crea la rama en un worktree de WSL con el cambio sin commitear" : "El PC está apagado: enciéndelo para promover"}
+          >
+            {p.busy === `prom${p.wid}` ? <Loader2 className="animate-spin" /> : <Laptop />} Promover a WSL
+          </Button>
+        )}
+        {p.canPromote && !promoted && !p.wslOnline && <span className="self-center text-muted">PC offline</span>}
+      </div>
+    </div>
   );
 }
 

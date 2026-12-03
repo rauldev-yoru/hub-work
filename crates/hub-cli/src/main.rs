@@ -41,6 +41,10 @@ enum Cmd {
         side: Side,
         #[arg(long, default_value = "raul", value_parser = |s: &str| s.parse::<Origin>())]
         origin: Origin,
+        /// Create the branch NEW from this ref when it exists neither locally nor in origin
+        /// (e.g. `origin/main` after a `git fetch` in the server clone). The hub never fetches.
+        #[arg(long)]
+        from: Option<String>,
     },
     /// Set the active worktree (id or branch)
     Use { sel: String },
@@ -61,6 +65,21 @@ enum Cmd {
     Validate { sel: String },
     /// Show the last validation report
     Report { sel: String },
+    /// Store the worktree's uncommitted diff of tracked files as a change set
+    Capture { sel: String },
+    /// Show the last change set of a worktree (--diff prints the patch)
+    Changeset {
+        sel: String,
+        #[arg(long)]
+        diff: bool,
+    },
+    /// "Promover a WSL": recreate the change set as a new uncommitted branch in a WSL worktree
+    Promote {
+        sel: String,
+        /// When WSL main lacks the base commit but the commit exists in WSL, branch from it
+        #[arg(long)]
+        at_base: bool,
+    },
 }
 
 fn print_report(r: &hub_core::model::Report) {
@@ -83,6 +102,25 @@ fn print_report(r: &hub_core::model::Report) {
     }
     for c in r.checks.iter().filter(|c| !c.ok) {
         println!("--- {} (tail) ---\n{}", c.name, c.tail.trim_end());
+    }
+}
+
+fn print_changeset(c: &hub_core::model::ChangeSet) {
+    println!(
+        "change set {} of #{} ({}) on {}: {} file(s) +{} -{}{}",
+        c.id,
+        c.worktree_id,
+        c.branch.as_deref().unwrap_or("detached"),
+        &c.base[..c.base.len().min(10)],
+        c.files.len(),
+        c.insertions,
+        c.deletions,
+        c.promoted_to
+            .map(|t| format!(" — promoted to #{t}"))
+            .unwrap_or_default()
+    );
+    for f in &c.files {
+        println!("  {f}");
     }
 }
 
@@ -167,8 +205,9 @@ fn main() -> Result<()> {
             branch,
             side,
             origin,
+            from,
         } => {
-            let c = hub.create(p, &branch, side, origin)?;
+            let c = hub.create_from(p, &branch, side, origin, from.as_deref())?;
             print(j, &c, || {
                 println!(
                     "created #{} {}:{} port {}",
@@ -238,6 +277,38 @@ fn main() -> Result<()> {
             if r.status != "ok" {
                 std::process::exit(1);
             }
+        }
+        Cmd::Capture { sel } => {
+            let c = hub.capture(p, &sel)?;
+            print(j, &c, || print_changeset(&c))?;
+        }
+        Cmd::Changeset { sel, diff } => {
+            let c = hub.changeset(p, &sel)?;
+            if diff {
+                let c = c.ok_or_else(|| anyhow::anyhow!("no change set"))?;
+                print!("{}", hub.changeset_diff(c.id)?);
+                return Ok(());
+            }
+            print(j, &c, || match &c {
+                Some(c) => print_changeset(c),
+                None => println!("no change set yet"),
+            })?;
+        }
+        Cmd::Promote { sel, at_base } => {
+            let r = hub.promote(p, &sel, at_base)?;
+            print(j, &r, || {
+                println!(
+                    "promoted change set {} → #{} wsl:{} (branch {} from {}, UNCOMMITTED: review, commit -S and push from WSL)",
+                    r.changeset.id,
+                    r.worktree.id,
+                    r.worktree.path,
+                    r.worktree.branch.as_deref().unwrap_or("?"),
+                    r.started_from
+                );
+                for w in &r.warnings {
+                    println!("  warning: {w}");
+                }
+            })?;
         }
         Cmd::Report { sel } => {
             let r = hub.report(p, &sel)?;

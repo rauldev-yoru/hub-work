@@ -66,6 +66,14 @@ struct NewReq {
     side: Side,
     #[serde(default = "default_origin")]
     origin: Origin,
+    #[serde(default)]
+    from: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct PromoteReq {
+    #[serde(default)]
+    at_base: bool,
 }
 fn default_origin() -> Origin {
     Origin::Raul
@@ -101,7 +109,10 @@ async fn create(
     Path(p): Path<String>,
     Json(r): Json<NewReq>,
 ) -> ApiResult {
-    blocking(h, move |h| h.create(Some(&p), &r.branch, r.side, r.origin)).await
+    blocking(h, move |h| {
+        h.create_from(Some(&p), &r.branch, r.side, r.origin, r.from.as_deref())
+    })
+    .await
 }
 async fn use_(State(h): State<Shared>, Path(p): Path<String>, Json(r): Json<SelReq>) -> ApiResult {
     blocking(h, move |h| h.use_(Some(&p), &r.sel)).await
@@ -342,6 +353,26 @@ async fn report_log(
 async fn report(State(h): State<Shared>, Path((p, sel)): Path<(String, String)>) -> ApiResult {
     blocking(h, move |h| h.report(Some(&p), &sel)).await
 }
+async fn capture(State(h): State<Shared>, Path((p, sel)): Path<(String, String)>) -> ApiResult {
+    blocking(h, move |h| h.capture(Some(&p), &sel)).await
+}
+async fn changeset(State(h): State<Shared>, Path((p, sel)): Path<(String, String)>) -> ApiResult {
+    blocking(h, move |h| h.changeset(Some(&p), &sel)).await
+}
+async fn changeset_diff(State(h): State<Shared>, Path(id): Path<i64>) -> ApiResult {
+    blocking(h, move |h| {
+        h.changeset_diff(id).map(|d| json!({ "diff": d }))
+    })
+    .await
+}
+async fn promote(
+    State(h): State<Shared>,
+    Path((p, sel)): Path<(String, String)>,
+    body: Option<Json<PromoteReq>>,
+) -> ApiResult {
+    let at_base = body.map(|b| b.at_base).unwrap_or(false);
+    blocking(h, move |h| h.promote(Some(&p), &sel, at_base)).await
+}
 async fn active(State(h): State<Shared>) -> ApiResult {
     blocking(h, |h| h.where_()).await
 }
@@ -368,6 +399,13 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/projects/{p}/worktrees/{sel}/update", post(update))
         .route("/api/projects/{p}/worktrees/{sel}/validate", post(validate))
         .route("/api/projects/{p}/worktrees/{sel}/report", get(report))
+        .route("/api/projects/{p}/worktrees/{sel}/capture", post(capture))
+        .route(
+            "/api/projects/{p}/worktrees/{sel}/changeset",
+            get(changeset),
+        )
+        .route("/api/projects/{p}/worktrees/{sel}/promote", post(promote))
+        .route("/api/changesets/{id}/diff", get(changeset_diff))
         .route("/api/activity", get(activity))
         .route("/api/activity/roots", get(activity_roots))
         .route("/api/activity/hook/start", post(hook_start))

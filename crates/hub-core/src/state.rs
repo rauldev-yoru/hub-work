@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use std::path::Path;
 
-use crate::model::{Activity, CheckResult, Origin, Report, Side, Worktree};
+use crate::model::{Activity, ChangeSet, CheckResult, Origin, Report, Side, Worktree};
 
 pub struct State {
     conn: Connection,
@@ -62,6 +62,21 @@ CREATE TABLE IF NOT EXISTS activities (
   tail TEXT
 );
 CREATE INDEX IF NOT EXISTS activities_status ON activities(status, id);
+CREATE TABLE IF NOT EXISTS changesets (
+  id INTEGER PRIMARY KEY,
+  worktree_id INTEGER NOT NULL,
+  branch TEXT,
+  base TEXT NOT NULL,
+  files TEXT NOT NULL DEFAULT '[]',
+  insertions INTEGER NOT NULL DEFAULT 0,
+  deletions INTEGER NOT NULL DEFAULT 0,
+  bytes INTEGER NOT NULL DEFAULT 0,
+  patch_path TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  promoted_at INTEGER,
+  promoted_to INTEGER
+);
+CREATE INDEX IF NOT EXISTS changesets_wt ON changesets(worktree_id, id);
 ";
 
 /// Columns added after the first release (ALTER is idempotent via the error check).
@@ -130,6 +145,35 @@ fn activity_row(r: &Row) -> rusqlite::Result<Activity> {
         tail: r.get("tail")?,
         contained: r.get::<_, i64>("contained")? != 0,
     })
+}
+
+fn changeset_row(r: &Row) -> rusqlite::Result<ChangeSet> {
+    let files: String = r.get("files")?;
+    Ok(ChangeSet {
+        id: r.get("id")?,
+        worktree_id: r.get("worktree_id")?,
+        branch: r.get("branch")?,
+        base: r.get("base")?,
+        files: serde_json::from_str(&files).unwrap_or_default(),
+        insertions: r.get::<_, i64>("insertions")? as u64,
+        deletions: r.get::<_, i64>("deletions")? as u64,
+        bytes: r.get::<_, i64>("bytes")? as u64,
+        patch_path: r.get("patch_path")?,
+        created_at: r.get("created_at")?,
+        promoted_at: r.get("promoted_at")?,
+        promoted_to: r.get("promoted_to")?,
+    })
+}
+
+pub struct NewChangeSet<'a> {
+    pub worktree_id: i64,
+    pub branch: Option<&'a str>,
+    pub base: &'a str,
+    pub files: &'a [String],
+    pub insertions: u64,
+    pub deletions: u64,
+    pub bytes: u64,
+    pub patch_path: &'a str,
 }
 
 pub struct NewActivity<'a> {
@@ -504,6 +548,54 @@ impl State {
         )?)
     }
 
+    pub fn changeset_insert(&self, c: NewChangeSet) -> Result<i64> {
+        self.conn.execute(
+            "INSERT INTO changesets (worktree_id, branch, base, files, insertions, deletions, bytes, patch_path, created_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![
+                c.worktree_id,
+                c.branch,
+                c.base,
+                serde_json::to_string(c.files)?,
+                c.insertions as i64,
+                c.deletions as i64,
+                c.bytes as i64,
+                c.patch_path,
+                now()
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    pub fn changeset(&self, id: i64) -> Result<Option<ChangeSet>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT * FROM changesets WHERE id = ?1",
+                [id],
+                changeset_row,
+            )
+            .optional()?)
+    }
+
+    pub fn last_changeset(&self, worktree_id: i64) -> Result<Option<ChangeSet>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT * FROM changesets WHERE worktree_id = ?1 ORDER BY id DESC LIMIT 1",
+                [worktree_id],
+                changeset_row,
+            )
+            .optional()?)
+    }
+
+    pub fn changeset_promoted(&self, id: i64, to: i64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE changesets SET promoted_at = ?2, promoted_to = ?3 WHERE id = ?1",
+            params![id, now(), to],
+        )?;
+        Ok(())
+    }
+
     pub fn set_active(&self, id: i64) -> Result<()> {
         self.conn.execute(
             "INSERT INTO active (k, worktree_id) VALUES (1, ?1)
@@ -632,6 +724,34 @@ mod tests {
         assert_eq!((r.exit_code, r.tail.as_deref()), (Some(0), Some("ok")));
         let h = s.check_history("p").unwrap();
         assert!((29_000..=31_000).contains(&h["tsc"]), "{h:?}");
+    }
+
+    #[test]
+    fn changesets_roundtrip() {
+        let s = State::memory().unwrap();
+        let files = vec!["package.json".to_string(), "package-lock.json".to_string()];
+        let id = s
+            .changeset_insert(NewChangeSet {
+                worktree_id: 7,
+                branch: Some("rh/deps/x"),
+                base: "abc",
+                files: &files,
+                insertions: 3,
+                deletions: 2,
+                bytes: 99,
+                patch_path: "/p",
+            })
+            .unwrap();
+        let c = s.last_changeset(7).unwrap().unwrap();
+        assert_eq!(
+            (c.id, c.files.len(), c.insertions, c.promoted_to),
+            (id, 2, 3, None)
+        );
+        s.changeset_promoted(id, 12).unwrap();
+        let c = s.changeset(id).unwrap().unwrap();
+        assert_eq!(c.promoted_to, Some(12));
+        assert!(c.promoted_at.is_some());
+        assert!(s.last_changeset(8).unwrap().is_none());
     }
 
     #[test]

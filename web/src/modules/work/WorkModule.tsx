@@ -25,6 +25,8 @@ export default function WorkModule() {
   const [logFor, setLogFor] = useState<WorktreeView | null>(null);
   const [creating, setCreating] = useState(false);
   const [confirmRm, setConfirmRm] = useState<{ wt: WorktreeView; preview: string } | null>(null);
+  const [diffFor, setDiffFor] = useState<WorktreeView | null>(null);
+  const [promoteFor, setPromoteFor] = useState<{ wt: WorktreeView; error: string | null } | null>(null);
 
   const refresh = useCallback(async () => {
     if (!project) return;
@@ -58,6 +60,20 @@ export default function WorkModule() {
   }, [project, refresh, anyRunning]);
 
   useEffect(() => localStorage.setItem("hw.view", view), [view]);
+
+  async function doPromote(w: WorktreeView, atBase: boolean) {
+    setBusy(`prom${w.id}`);
+    try {
+      const r = await api.promote(project, w.id, atBase);
+      setPromoteFor(null);
+      toast(`En WSL #${r.worktree.id}: ${r.worktree.path} (sin commitear)${r.warnings.length ? ` · avisos: ${r.warnings.join(" · ")}` : ""}`);
+      await refresh();
+    } catch (e) {
+      setPromoteFor({ wt: w, error: errText(e) });
+    } finally {
+      setBusy(null);
+    }
+  }
 
   async function run<T>(key: string, fn: () => Promise<T>, ok?: (r: T) => string | undefined) {
     setBusy(key);
@@ -189,6 +205,7 @@ export default function WorkModule() {
                     key={w.id}
                     w={w}
                     busy={busy}
+                    wslOnline={!data?.offline.includes("wsl")}
                     a={{
                       onUse: () => run(`use${w.id}`, () => api.use(project, w.id), () => `Activo: ${w.branch ?? w.path}`),
                       onAdopt: () => run(`adopt${w.id}`, () => api.adopt(project, w.id), () => `#${w.id} ahora gestionado (cuenta para el tope)`),
@@ -197,6 +214,8 @@ export default function WorkModule() {
                       onValidate: () =>
                         run(`val${w.id}`, () => api.validate(project, w.id).finally(refreshActivity), (x) => x.status === "queued" ? `#${w.id} en cola (posición ${x.queue_position}): límite de trabajos pesados` : `Validando #${w.id} (reporte ${x.report_id})`),
                       onLog: () => setLogFor(w),
+                      onDiff: () => setDiffFor(w),
+                      onPromote: () => setPromoteFor({ wt: w, error: null }),
                       onRm: async () => {
                         setBusy(`rm${w.id}`);
                         try {
@@ -232,6 +251,44 @@ export default function WorkModule() {
       )}
 
       <LogSheet project={project} wt={logFor} onClose={() => setLogFor(null)} />
+      <DiffSheet wt={diffFor} onClose={() => setDiffFor(null)} />
+
+      <Sheet
+        open={!!promoteFor}
+        onClose={() => setPromoteFor(null)}
+        title={promoteFor ? `Promover a WSL · #${promoteFor.wt.id}` : ""}
+        description="Crea la misma rama en un worktree nuevo de WSL (~/Yape/wt) con el cambio SIN commitear. No hace fetch ni push: tú revisas, commiteas firmado y haces push."
+        footer={
+          promoteFor && (
+            <>
+              <Button onClick={() => setPromoteFor(null)}>Cancelar</Button>
+              {promoteFor.error?.includes("--at-base") && (
+                <Button onClick={() => doPromote(promoteFor.wt, true)} disabled={!!busy}>
+                  Sobre la base exacta
+                </Button>
+              )}
+              <Button variant="primary" onClick={() => doPromote(promoteFor.wt, false)} disabled={!!busy}>
+                {busy === `prom${promoteFor.wt.id}` ? <Loader2 className="animate-spin" /> : null} Promover a WSL
+              </Button>
+            </>
+          )
+        }
+      >
+        {promoteFor?.wt.changeset && (
+          <div className="grid gap-3 text-sm">
+            <div>
+              Rama <span className="font-mono text-accent-soft">{promoteFor.wt.branch}</span> desde <span className="font-mono">main</span> de WSL
+              {" "}(debe contener la base <span className="font-mono">{promoteFor.wt.changeset.base.slice(0, 10)}</span>).
+            </div>
+            <ul className="rounded-xl border border-line bg-bg p-3 font-mono text-xs text-muted">
+              {promoteFor.wt.changeset.files.map((f) => <li key={f}>{f}</li>)}
+            </ul>
+            {promoteFor.error && (
+              <div className="rounded-xl border border-bad/40 bg-bad/10 p-3 text-xs whitespace-pre-wrap text-bad">{promoteFor.error}</div>
+            )}
+          </div>
+        )}
+      </Sheet>
 
       <Sheet
         open={!!confirmRm}
@@ -377,6 +434,51 @@ function LogSheet({ project, wt, onClose }: { project: string; wt: WorktreeView 
         className="h-[60dvh] overflow-auto rounded-xl border border-line bg-bg p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap text-muted"
       >
         {log}
+      </pre>
+    </Sheet>
+  );
+}
+
+function DiffSheet({ wt, onClose }: { wt: WorktreeView | null; onClose: () => void }) {
+  const [diff, setDiff] = useState("cargando…");
+  const id = wt?.changeset?.id;
+  useEffect(() => {
+    if (id == null) return;
+    let alive = true;
+    setDiff("cargando…");
+    api
+      .diff(id)
+      .then((r) => alive && setDiff(r.diff))
+      .catch((e) => alive && setDiff(errText(e)));
+    return () => {
+      alive = false;
+    };
+  }, [id]);
+  const lines = diff.split("\n");
+  const shown = lines.slice(0, 4000);
+  const tone = (l: string) =>
+    l.startsWith("+++") || l.startsWith("---") || l.startsWith("diff ") || l.startsWith("index ")
+      ? "text-ink font-semibold"
+      : l.startsWith("@@")
+        ? "text-accent-soft"
+        : l.startsWith("+")
+          ? "text-ok"
+          : l.startsWith("-")
+            ? "text-bad"
+            : "text-muted";
+  return (
+    <Sheet
+      open={!!wt}
+      onClose={onClose}
+      size="xl"
+      title={<span className="font-mono">{wt?.branch ?? wt?.path}</span>}
+      description={wt?.changeset ? `Cambio #${wt.changeset.id} · ${wt.changeset.files.length} archivos · +${wt.changeset.insertions} −${wt.changeset.deletions} · base ${wt.changeset.base.slice(0, 10)}` : ""}
+    >
+      <pre className="h-[60dvh] overflow-auto rounded-xl border border-line bg-bg p-4 font-mono text-xs leading-relaxed">
+        {shown.map((l, i) => (
+          <div key={i} className={cn("whitespace-pre", tone(l))}>{l || " "}</div>
+        ))}
+        {lines.length > shown.length && <div className="text-warn">… {lines.length - shown.length} líneas más (usa `hw changeset --diff`)</div>}
       </pre>
     </Sheet>
   );

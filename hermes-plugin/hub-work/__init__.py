@@ -218,6 +218,8 @@ def _use(params, **_):
 
 def _new(params, **_):
     body = {"branch": params["branch"], "side": params["side"], "origin": params.get("origin", "agent")}
+    if params.get("from"):
+        body["from"] = params["from"]
     return _out(_call("POST", f"/api/projects/{_project(params)}/worktrees", body))
 
 
@@ -241,6 +243,24 @@ def _validate(params, **_):
 
 def _report(params, **_):
     return _out(_call("GET", f"/api/projects/{_project(params)}/worktrees/{_sel(params)}/report"))
+
+
+def _capture(params, **_):
+    return _out(_call("POST", f"/api/projects/{_project(params)}/worktrees/{_sel(params)}/capture"))
+
+
+def _changeset(params, **_):
+    r = _call("GET", f"/api/projects/{_project(params)}/worktrees/{_sel(params)}/changeset")
+    if params.get("diff") and r.get("ok") and r.get("data"):
+        d = _call("GET", f"/api/changesets/{r['data']['id']}/diff")
+        if d.get("ok"):
+            r["data"]["diff"] = d["data"]["diff"][:20000]
+    return _out(r)
+
+
+def _promote(params, **_):
+    body = {"at_base": bool(params.get("at_base"))}
+    return _out(_call("POST", f"/api/projects/{_project(params)}/worktrees/{_sel(params)}/promote", body))
 
 
 def _activity(params, **_):
@@ -268,6 +288,7 @@ TOOLS = [
     ("hw_new", _new, "Create a managed worktree for an EXISTING branch (local or origin/<branch>; never fetches). side=server for validation (read-only clone), side=wsl for work that will be committed. Respects the per-project cap.",
      {"branch": {"type": "string"}, "side": {"type": "string", "enum": ["server", "wsl"]},
       "origin": {"type": "string", "enum": ["agent", "raul", "cron"], "description": "Who asked for it (default agent)."},
+      "from": {"type": "string", "description": "Create the branch NEW from this ref (e.g. origin/main, after `git fetch` in the server clone) when it doesn't exist yet."},
       "project": _PROJECT}, ["branch", "side"]),
     ("hw_sync", _sync, "Rediscover worktrees on every side; unknown ones are recorded as adopted (never modified).",
      {"project": _PROJECT}, []),
@@ -277,6 +298,14 @@ TOOLS = [
      {"sel": {"type": "string", "description": "Worktree id or branch name."}, "project": _PROJECT}, ["sel"]),
     ("hw_report", _report, "Last validation report of a worktree: status running|ok|fail|interrupted, HEAD validated, and per check exit code, duration and output tail.",
      {"sel": {"type": "string", "description": "Worktree id or branch name."}, "project": _PROJECT}, ["sel"]),
+    ("hw_capture", _capture, "Store a worktree's uncommitted diff of tracked files as a change set (shown in the web as 'cambio listo'). Used by server cron runs after bumping deps + validating.",
+     {"sel": {"type": "string", "description": "Worktree id or branch name."}, "project": _PROJECT}, ["sel"]),
+    ("hw_changeset", _changeset, "Last change set of a worktree: files, +/- counts, base commit, promoted_to. diff=true adds the patch (first 20k chars).",
+     {"sel": {"type": "string"}, "diff": {"type": "boolean"}, "project": _PROJECT}, ["sel"]),
+    ("hw_promote", _promote, "'Promover a WSL': recreate a server change set as a NEW branch in a hub-managed WSL worktree, UNCOMMITTED (Raul reviews, signs, pushes). Never fetches on WSL; refuses if WSL is offline, the branch/path exists, or WSL main lacks the base commit (Raul must fetch). Only when Raul asks.",
+     {"sel": {"type": "string", "description": "Server worktree id or branch."},
+      "at_base": {"type": "boolean", "description": "Branch from the exact base commit when it exists in WSL but main lacks it."},
+      "project": _PROJECT}, ["sel"]),
     ("hw_activity", _activity, "Heavy work in progress across worktrees (server + WSL): hub validations (running/queued with position), tsc/lint/test/build runs detected from agent terminals or running processes, ETA progress, recent results, heavy-job slots and resource-slice usage. Use before starting heavy work or to report progress.",
      {"full": {"type": "boolean", "description": "Return the raw API payload (with output tails)."}}, []),
 ]

@@ -93,6 +93,33 @@ fi"
     Ok(())
 }
 
+/// Like [`add`], but when `branch` exists neither locally nor in origin it is
+/// created as a NEW local branch (no upstream) from the `from` ref. Never fetches.
+pub fn add_from(ex: &dyn Exec, repo: &str, path: &str, branch: &str, from: &str) -> Result<()> {
+    let (r, p, b, f) = (qp(repo), qp(path), q(branch), q(from));
+    let local = q(&format!("refs/heads/{branch}"));
+    let remote = q(&format!("refs/remotes/origin/{branch}"));
+    let commit = q(&format!("{from}^{{commit}}"));
+    let exists = format!(
+        "git -C {r} show-ref --verify --quiet {local} || git -C {r} show-ref --verify --quiet {remote}"
+    );
+    if ex.sh(&exists)?.ok() {
+        return add(ex, repo, path, branch);
+    }
+    run(
+        ex,
+        &format!(
+            "set -e
+git -C {r} check-ref-format --branch {b} >/dev/null
+if ! git -C {r} rev-parse -q --verify {commit} >/dev/null; then
+  echo {f}': base ref not found (the hub never fetches here)' >&2; exit 2
+fi
+git -C {r} worktree add -q --no-track -b {b} {p} {f}"
+        ),
+    )?;
+    Ok(())
+}
+
 pub fn remove(ex: &dyn Exec, repo: &str, path: &str) -> Result<()> {
     run(
         ex,
@@ -234,5 +261,34 @@ mod tests {
 
         remove(&LocalExec::default(), r, w).unwrap();
         assert_eq!(list(&LocalExec::default(), r).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn add_from_creates_new_branch_or_reuses_existing() {
+        let t = tempfile::tempdir().unwrap();
+        let repo = t.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        sh(&repo, "git init -q -b main && git -c user.email=a@b -c user.name=t commit -q --allow-empty -m init && git branch old");
+        let r = repo.to_str().unwrap();
+        let ex = LocalExec::default();
+        let w1 = t.path().join("n").to_str().unwrap().to_string();
+        add_from(&ex, r, &w1, "rh/deps/bump-x", "main").unwrap();
+        sh(
+            &repo,
+            "git show-ref --verify --quiet refs/heads/rh/deps/bump-x",
+        );
+        // new branch has no upstream
+        sh(
+            &repo,
+            "! git rev-parse -q --verify rh/deps/bump-x@{upstream}",
+        );
+        // existing branch: reused, `from` ignored
+        let w2 = t.path().join("o").to_str().unwrap().to_string();
+        add_from(&ex, r, &w2, "old", "nope").unwrap();
+        // unknown base ref → error, nothing created
+        let w3 = t.path().join("z").to_str().unwrap().to_string();
+        let e = add_from(&ex, r, &w3, "rh/x", "origin/main").unwrap_err();
+        assert!(format!("{e:#}").contains("base ref not found"));
+        assert!(!std::path::Path::new(&w3).exists());
     }
 }

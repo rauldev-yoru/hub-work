@@ -21,6 +21,28 @@ export interface WorktreeView {
   can_update: boolean;
   can_validate: boolean;
   report: Report | null;
+  changeset?: ChangeSet | null;
+}
+
+export interface ChangeSet {
+  id: number;
+  worktree_id: number;
+  branch: string | null;
+  base: string;
+  files: string[];
+  insertions: number;
+  deletions: number;
+  bytes: number;
+  created_at: number;
+  promoted_at: number | null;
+  promoted_to: number | null;
+}
+
+export interface Promoted {
+  worktree: { id: number; path: string; branch: string | null };
+  changeset: ChangeSet;
+  started_from: string;
+  warnings: string[];
 }
 
 export interface CheckResult {
@@ -86,5 +108,7 @@ export const api = {
   devStop: (p: string, id: number) => req<Msg>("POST", `${WT(p, id)}/dev/stop`),
   devLog: (p: string, id: number) => req<{ log: string }>("GET", `${WT(p, id)}/dev/log?lines=300`),
   update: (p: string, id: number) => req<Msg>("POST", `${WT(p, id)}/update`),
+  diff: (id: number) => req<{ diff: string }>("GET", `/api/changesets/${id}/diff`),
+  promote: (p: string, id: number, atBase = false) => req<Promoted>("POST", `${WT(p, id)}/promote`, { at_base: atBase }),
   validate: (p: string, id: number) => req<{ report_id: number; status: "running" | "queued"; queue_position?: number }>("POST", `${WT(p, id)}/validate`),
 };

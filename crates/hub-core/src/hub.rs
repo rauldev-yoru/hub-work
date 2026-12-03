@@ -3,12 +3,12 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 
 use crate::config::{Check, Config, Limits, NodeModules, ProjectCfg};
-use crate::exec::{qp, Exec, ExecError, LocalExec, SshExec};
+use crate::exec::{q, qp, Exec, ExecError, LocalExec, SshExec};
 use crate::git;
 use crate::model::{
-    ActiveContext, CheckResult, Health, Origin, Report, Side, Worktree, WorktreeView,
+    ActiveContext, ChangeSet, CheckResult, Health, Origin, Report, Side, Worktree, WorktreeView,
 };
-use crate::state::{NewWt, State};
+use crate::state::{NewChangeSet, NewWt, State};
 
 pub struct Hub {
     pub cfg: Config,
@@ -65,6 +65,10 @@ impl Hub {
         match side {
             Side::Server => Box::new(LocalExec {
                 prelude: self.cfg.server_prelude.clone(),
+            }),
+            // `wsl_host = "local"`: the WSL side is this machine (tests, single-host setups)
+            Side::Wsl if self.cfg.wsl_host == "local" => Box::new(LocalExec {
+                prelude: self.cfg.wsl_prelude.clone(),
             }),
             Side::Wsl => Box::new(SshExec {
                 host: self.cfg.wsl_host.clone(),
@@ -167,6 +171,7 @@ impl Hub {
                     can_update: sc.is_some_and(|s| s.update),
                     can_validate: sc.is_some_and(|s| !s.validate.is_empty()),
                     report: self.state.last_report(w.id)?,
+                    changeset: self.state.last_changeset(w.id)?,
                 });
             }
         }
@@ -187,6 +192,19 @@ impl Hub {
         side: Side,
         origin: Origin,
     ) -> Result<Created> {
+        self.create_from(project, branch, side, origin, None)
+    }
+
+    /// Create a managed worktree. With `from`, a branch that exists neither
+    /// locally nor in origin is created new from that ref (no fetch here).
+    pub fn create_from(
+        &self,
+        project: Option<&str>,
+        branch: &str,
+        side: Side,
+        origin: Origin,
+        from: Option<&str>,
+    ) -> Result<Created> {
         let (name, p) = self.project(project)?;
         let sc = p
             .side(side)
@@ -204,7 +222,10 @@ impl Hub {
             &format!("mkdir -p {r} && cd {r} && pwd", r = qp(&sc.worktree_root)),
         )?;
         let path = format!("{}/{}", root.trim(), sanitize(branch));
-        git::add(&*ex, &sc.repo_path, &path, branch)?;
+        match from {
+            Some(f) => git::add_from(&*ex, &sc.repo_path, &path, branch, f)?,
+            None => git::add(&*ex, &sc.repo_path, &path, branch)?,
+        }
         let port = self.state.free_port(&name, side, sc.port_base)?;
         let id = self.state.insert(NewWt {
             project: &name,
@@ -215,26 +236,7 @@ impl Hub {
             port: Some(port),
             managed: true,
         })?;
-        let mut warnings = vec![];
-        if sc.node_modules == NodeModules::Hardlink {
-            // Hardlinks are only valid when the branch locks the same deps as the
-            // main checkout; otherwise install from the branch's own lockfile.
-            let s = format!(
-                "if [ ! -e {p}/package-lock.json ] || cmp -s {r}/package-lock.json {p}/package-lock.json; then \
-                   if [ -d {r}/node_modules ]; then cp -al {r}/node_modules {p}/node_modules; else echo 'no node_modules in repo' >&2; exit 3; fi; \
-                 else cd {p} && npm ci --no-audit --no-fund >/dev/null; fi",
-                r = qp(&sc.repo_path),
-                p = qp(&path)
-            );
-            if let Err(e) = git_out(&*ex, &s) {
-                warnings.push(format!("node_modules: {e:#}"));
-            }
-        }
-        for cmd in &sc.setup {
-            if let Err(e) = git_out(&*ex, &format!("cd {} && {cmd}", qp(&path))) {
-                warnings.push(format!("setup `{cmd}`: {e:#}"));
-            }
-        }
+        let warnings = prepare(&*ex, sc, &path);
         Ok(Created {
             worktree: self.state.get(id)?.unwrap(),
             warnings,
@@ -350,6 +352,234 @@ impl Hub {
             let _ = std::fs::remove_file(self.state_dir.join("active.json"));
         }
         Ok(format!("removed {label} (branch kept)"))
+    }
+}
+
+/// node_modules + setup commands for a freshly created worktree; failures are warnings.
+fn prepare(ex: &dyn Exec, sc: &crate::config::SideCfg, path: &str) -> Vec<String> {
+    let mut warnings = vec![];
+    if sc.node_modules == NodeModules::Hardlink {
+        // Hardlinks are only valid when the branch locks the same deps as the
+        // main checkout; otherwise install from the branch's own lockfile.
+        let s = format!(
+            "if [ ! -e {p}/package-lock.json ] || cmp -s {r}/package-lock.json {p}/package-lock.json; then \
+               if [ -d {r}/node_modules ]; then cp -al {r}/node_modules {p}/node_modules; else echo 'no node_modules in repo' >&2; exit 3; fi; \
+             else cd {p} && npm ci --no-audit --no-fund >/dev/null; fi",
+            r = qp(&sc.repo_path),
+            p = qp(path)
+        );
+        if let Err(e) = git_out(ex, &s) {
+            warnings.push(format!("node_modules: {e:#}"));
+        }
+    }
+    for cmd in &sc.setup {
+        if let Err(e) = git_out(ex, &format!("cd {} && {cmd}", qp(path))) {
+            warnings.push(format!("setup `{cmd}`: {e:#}"));
+        }
+    }
+    warnings
+}
+
+/// Branch the WSL side starts promoted change sets from (never fetched by the hub).
+pub const PROMOTE_BASE: &str = "main";
+
+#[derive(Debug, Serialize)]
+pub struct Promoted {
+    pub worktree: Worktree,
+    pub changeset: ChangeSet,
+    /// ref the new branch was created from (`main` or the exact base sha)
+    pub started_from: String,
+    pub warnings: Vec<String>,
+}
+
+fn kv<'a>(out: &'a str, k: &str) -> &'a str {
+    out.lines()
+        .find_map(|l| l.strip_prefix(k).and_then(|r| r.strip_prefix('=')))
+        .unwrap_or("")
+        .trim()
+}
+
+impl Hub {
+    /// Store `git diff HEAD` (tracked files, staged or not) of a worktree as a change set.
+    pub fn capture(&self, project: Option<&str>, sel: &str) -> Result<ChangeSet> {
+        let (w, _) = self.side_wt(project, sel)?;
+        let ex = self.exec(w.side);
+        let p = qp(&w.path);
+        let base = git_out(&*ex, &format!("git -C {p} rev-parse HEAD"))?
+            .trim()
+            .to_string();
+        let patch = git_out(&*ex, &format!("git -C {p} diff --binary HEAD"))?;
+        if patch.trim().is_empty() {
+            bail!(
+                "#{} has no changes in tracked files: nothing to capture",
+                w.id
+            );
+        }
+        let numstat = git_out(&*ex, &format!("git -C {p} diff --numstat HEAD"))?;
+        let (mut files, mut ins, mut del) = (vec![], 0u64, 0u64);
+        for l in numstat.lines() {
+            let mut it = l.splitn(3, '\t');
+            let (a, d, f) = (it.next(), it.next(), it.next());
+            ins += a.and_then(|v| v.parse().ok()).unwrap_or(0);
+            del += d.and_then(|v| v.parse().ok()).unwrap_or(0);
+            if let Some(f) = f {
+                files.push(f.to_string());
+            }
+        }
+        let dir = self.state_dir.join("changesets");
+        std::fs::create_dir_all(&dir)?;
+        let f = dir.join(format!("{}-{}.patch", w.id, crate::state::now()));
+        std::fs::write(&f, &patch)?;
+        let id = self.state.changeset_insert(NewChangeSet {
+            worktree_id: w.id,
+            branch: w.branch.as_deref(),
+            base: &base,
+            files: &files,
+            insertions: ins,
+            deletions: del,
+            bytes: patch.len() as u64,
+            patch_path: &f.to_string_lossy(),
+        })?;
+        self.state.changeset(id)?.context("change set vanished")
+    }
+
+    /// Last change set of a worktree.
+    pub fn changeset(&self, project: Option<&str>, sel: &str) -> Result<Option<ChangeSet>> {
+        let w = self.resolve(project, sel)?;
+        self.state.last_changeset(w.id)
+    }
+
+    /// Patch text of a change set.
+    pub fn changeset_diff(&self, id: i64) -> Result<String> {
+        let c = self.state.changeset(id)?.context("no such change set")?;
+        std::fs::read_to_string(&c.patch_path).with_context(|| format!("reading {}", c.patch_path))
+    }
+
+    /// Recreate the last change set of a server worktree as a NEW branch in a
+    /// hub-managed WSL worktree, uncommitted. Never fetches on WSL: the branch
+    /// starts from WSL's local `main` when it contains the change set's base,
+    /// or from the exact base commit when `at_base` and it exists locally.
+    pub fn promote(&self, project: Option<&str>, sel: &str, at_base: bool) -> Result<Promoted> {
+        let (name, p) = self.project(project)?;
+        let w = self.resolve(Some(&name), sel)?;
+        if w.side != Side::Server {
+            bail!(
+                "#{} is on {}: only server change sets are promoted",
+                w.id,
+                w.side
+            );
+        }
+        let cs = self
+            .state
+            .last_changeset(w.id)?
+            .with_context(|| format!("#{} has no change set (run `hw capture` first)", w.id))?;
+        if let Some(to) = cs.promoted_to {
+            if self.state.get(to)?.is_some() {
+                bail!("change set {} was already promoted to #{to}", cs.id);
+            }
+        }
+        let branch = cs.branch.clone().context("change set has no branch name")?;
+        let sc = p
+            .side(Side::Wsl)
+            .with_context(|| format!("project '{name}' has no wsl side"))?;
+        let n = self.state.managed_count(&name)?;
+        if n >= p.max_worktrees {
+            bail!("project '{name}' is at its cap ({n}/{})", p.max_worktrees);
+        }
+        let patch =
+            std::fs::read(&cs.patch_path).with_context(|| format!("reading {}", cs.patch_path))?;
+        let ex = self.exec(Side::Wsl);
+        let (r, b) = (qp(&sc.repo_path), q(&branch));
+        let base = q(&format!("{}^{{commit}}", cs.base));
+        let main = q(&format!("refs/heads/{PROMOTE_BASE}"));
+        let pre = format!(
+            "r={r}; root=$(mkdir -p {root} && cd {root} && pwd) || exit 3; echo root=$root; \
+             echo path_exists=$([ -e \"$root/{dir}\" ] && echo 1 || echo 0); \
+             echo branch_exists=$(git -C \"$r\" show-ref --verify --quiet {local} && echo 1 || echo 0); \
+             echo main=$(git -C \"$r\" rev-parse -q --verify {main}); \
+             echo base_exists=$(git -C \"$r\" rev-parse -q --verify {base} >/dev/null && echo 1 || echo 0); \
+             echo base_in_main=$(git -C \"$r\" merge-base --is-ancestor {cb} {main} 2>/dev/null && echo 1 || echo 0)",
+            root = qp(&sc.worktree_root),
+            dir = sanitize(&branch),
+            local = q(&format!("refs/heads/{branch}")),
+            cb = q(&cs.base),
+        );
+        let out = match ex.sh(&pre) {
+            Ok(o) if o.ok() => o.stdout,
+            Ok(o) => bail!("wsl preflight failed ({}): {}", o.code, o.stderr.trim()),
+            Err(e @ ExecError::Offline(_)) => {
+                bail!("WSL offline ({e}): enciende la PC y reintenta 'Promover a WSL'")
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let path = format!("{}/{}", kv(&out, "root"), sanitize(&branch));
+        if kv(&out, "branch_exists") == "1" {
+            bail!("branch '{branch}' already exists in WSL: refusing to touch it");
+        }
+        if kv(&out, "path_exists") == "1" {
+            bail!("{path} already exists in WSL: refusing to touch it");
+        }
+        let main_sha = kv(&out, "main");
+        let short = |s: &str| s.chars().take(10).collect::<String>();
+        let start = if kv(&out, "base_in_main") == "1" {
+            PROMOTE_BASE.to_string()
+        } else if at_base && kv(&out, "base_exists") == "1" {
+            cs.base.clone()
+        } else if kv(&out, "base_exists") == "1" {
+            bail!(
+                "WSL {PROMOTE_BASE} ({}) no contiene la base {} del cambio: haz fetch/pull de {PROMOTE_BASE} en tu terminal, o promueve sobre la base exacta (--at-base), que sí existe en WSL",
+                short(main_sha), short(&cs.base)
+            );
+        } else {
+            bail!(
+                "WSL {PROMOTE_BASE} ({}) está detrás de la base {} del cambio y ese commit no existe en WSL: haz fetch/pull de {PROMOTE_BASE} en tu terminal y reintenta (el hub nunca hace fetch en WSL)",
+                if main_sha.is_empty() { "?".into() } else { short(main_sha) },
+                short(&cs.base)
+            );
+        };
+        let pq = qp(&path);
+        git_out(
+            &*ex,
+            &format!(
+                "git -C {r} worktree add -q --no-track -b {b} {pq} {s}",
+                s = q(&start)
+            ),
+        )?;
+        let o = ex.sh_input(
+            &format!("cd {pq} && git apply --3way --whitespace=nowarn - && git reset -q"),
+            &patch,
+        )?;
+        if !o.ok() {
+            let _ = ex.sh(&format!(
+                "git -C {r} worktree remove --force {pq}; git -C {r} worktree prune; git -C {r} branch -D {b} >/dev/null"
+            ));
+            bail!(
+                "the change set does not apply on WSL {start}; nothing left behind: {}{}",
+                o.stderr.trim(),
+                o.stdout.trim()
+            );
+        }
+        let port = self.state.free_port(&name, Side::Wsl, sc.port_base)?;
+        let id = self.state.insert(NewWt {
+            project: &name,
+            side: Side::Wsl,
+            branch: Some(&branch),
+            path: &path,
+            origin: Origin::Cron,
+            port: Some(port),
+            managed: true,
+        })?;
+        self.state.changeset_promoted(cs.id, id)?;
+        let warnings = prepare(&*ex, sc, &path);
+        Ok(Promoted {
+            worktree: self.state.get(id)?.context("worktree vanished")?,
+            changeset: self
+                .state
+                .changeset(cs.id)?
+                .context("change set vanished")?,
+            started_from: start,
+            warnings,
+        })
     }
 }
 
@@ -879,6 +1109,184 @@ mod tests {
         let f = fx(2);
         f.hub.create(None, "a", Side::Server, Origin::Raul).unwrap();
         assert!(format!("{:#}", f.hub.validate(None, "a").unwrap_err()).contains("no `validate`"));
+    }
+
+    /// server clone + a separate "wsl" clone (run locally via wsl_host = "local"),
+    /// both cloned from the same bare origin.
+    struct Px {
+        _t: tempfile::TempDir,
+        hub: Hub,
+        origin: PathBuf,
+        wsl: PathBuf,
+    }
+
+    fn px() -> Px {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path();
+        let seed = root.join("seed");
+        std::fs::create_dir(&seed).unwrap();
+        sh(&seed, "git init -q -b main && printf '{\\n  \\\"v\\\": 1\\n}\\n' > package.json && printf 'a\\nb\\nc\\n' > notes.txt && git add . && git -c user.email=a@b -c user.name=t commit -q -m init && git init -q --bare -b main ../origin.git && git remote add origin ../origin.git && git push -q origin main");
+        sh(
+            root,
+            "git clone -q origin.git server && git clone -q origin.git wsl",
+        );
+        let cfg = Config::parse(&format!(
+            "wsl_host = \"local\"\n[projects.p]\nmax_worktrees = 4\n[projects.p.server]\nrepo_path = {s:?}\nworktree_root = {sw:?}\nport_base = 3200\nupdate = true\n[projects.p.wsl]\nrepo_path = {w:?}\nworktree_root = {ww:?}\nport_base = 3100\n",
+            s = root.join("server").to_str().unwrap(),
+            sw = root.join("swt").to_str().unwrap(),
+            w = root.join("wsl").to_str().unwrap(),
+            ww = root.join("wwt").to_str().unwrap(),
+        ))
+        .unwrap();
+        let hub = Hub::new(cfg, &root.join("state")).unwrap();
+        Px {
+            origin: root.join("origin.git"),
+            wsl: root.join("wsl"),
+            _t: t,
+            hub,
+        }
+    }
+
+    fn cron_change(x: &Px, branch: &str) -> Worktree {
+        let w = x
+            .hub
+            .create_from(
+                None,
+                branch,
+                Side::Server,
+                Origin::Cron,
+                Some("origin/main"),
+            )
+            .unwrap()
+            .worktree;
+        assert_eq!(w.origin, Origin::Cron);
+        sh(
+            Path::new(&w.path),
+            "sed -i 's/\"v\": 1/\"v\": 2/' package.json && echo new > untracked.txt",
+        );
+        w
+    }
+
+    #[test]
+    fn capture_stores_tracked_diff() {
+        let x = px();
+        let w = cron_change(&x, "rh/deps/bump-1");
+        let c = x.hub.capture(None, "rh/deps/bump-1").unwrap();
+        assert_eq!(c.files, vec!["package.json".to_string()]);
+        assert_eq!((c.insertions, c.deletions), (1, 1));
+        assert_eq!(c.base.len(), 40);
+        let d = x.hub.changeset_diff(c.id).unwrap();
+        assert!(d.contains("+  \"v\": 2") && !d.contains("untracked"));
+        let l = x.hub.ls(None).unwrap();
+        assert_eq!(l.worktrees[0].changeset.as_ref().unwrap().id, c.id);
+        assert_eq!(
+            x.hub
+                .changeset(None, &w.id.to_string())
+                .unwrap()
+                .unwrap()
+                .id,
+            c.id
+        );
+        // clean worktree → nothing to capture
+        let w2 = x
+            .hub
+            .create_from(
+                None,
+                "rh/deps/clean",
+                Side::Server,
+                Origin::Cron,
+                Some("origin/main"),
+            )
+            .unwrap()
+            .worktree;
+        assert!(
+            format!("{:#}", x.hub.capture(None, &w2.id.to_string()).unwrap_err())
+                .contains("no changes")
+        );
+    }
+
+    #[test]
+    fn promote_recreates_branch_uncommitted_on_wsl() {
+        let x = px();
+        let w = cron_change(&x, "rh/deps/bump-2");
+        x.hub.capture(None, &w.id.to_string()).unwrap();
+        let main_sha = |r: &Path| {
+            String::from_utf8(
+                std::process::Command::new("git")
+                    .arg("-C")
+                    .arg(r)
+                    .args(["rev-parse", "main"])
+                    .output()
+                    .unwrap()
+                    .stdout,
+            )
+            .unwrap()
+        };
+        let wsl_head_before = main_sha(&x.wsl);
+        let p = x.hub.promote(None, &w.id.to_string(), false).unwrap();
+        assert_eq!(p.started_from, "main");
+        assert_eq!(p.worktree.side, Side::Wsl);
+        assert_eq!(p.worktree.branch.as_deref(), Some("rh/deps/bump-2"));
+        assert_eq!(p.changeset.promoted_to, Some(p.worktree.id));
+        let wp = Path::new(&p.worktree.path);
+        assert!(std::fs::read_to_string(wp.join("package.json"))
+            .unwrap()
+            .contains("\"v\": 2"));
+        // uncommitted and unstaged; WSL main untouched; no fetch (no origin/rh/* refs)
+        sh(wp, "test \"$(git status --porcelain)\" = ' M package.json'");
+        sh(
+            wp,
+            "test \"$(git rev-parse HEAD)\" = \"$(git rev-parse main)\"",
+        );
+        assert_eq!(
+            std::fs::read_to_string(x.wsl.join(".git/refs/heads/main")).unwrap(),
+            wsl_head_before
+        );
+        // second promotion refused
+        assert!(format!(
+            "{:#}",
+            x.hub.promote(None, &w.id.to_string(), false).unwrap_err()
+        )
+        .contains("already promoted"));
+    }
+
+    #[test]
+    fn promote_refuses_when_wsl_main_is_behind_or_branch_exists() {
+        let x = px();
+        // origin moves ahead; the server fetches, WSL does not
+        let up = x.origin.parent().unwrap().join("up");
+        sh(x.origin.parent().unwrap(), "git clone -q origin.git up");
+        sh(&up, "echo d >> notes.txt && git -c user.email=a@b -c user.name=t commit -qam more && git push -q origin main");
+        let srv = x.origin.parent().unwrap().join("server");
+        sh(&srv, "git fetch -q origin main");
+        let w = cron_change(&x, "rh/deps/bump-3");
+        x.hub.capture(None, &w.id.to_string()).unwrap();
+        let e = format!(
+            "{:#}",
+            x.hub.promote(None, &w.id.to_string(), false).unwrap_err()
+        );
+        assert!(e.contains("detrás") && e.contains("fetch"), "{e}");
+        // --at-base cannot help when the commit is missing in WSL
+        assert!(x.hub.promote(None, &w.id.to_string(), true).is_err());
+        assert!(!x.wsl.parent().unwrap().join("wwt/rh-deps-bump-3").exists());
+        // the base exists in WSL (Raul fetched but did not merge main) → --at-base works
+        sh(&x.wsl, "git fetch -q origin");
+        let e = format!(
+            "{:#}",
+            x.hub.promote(None, &w.id.to_string(), false).unwrap_err()
+        );
+        assert!(e.contains("--at-base"), "{e}");
+        let p = x.hub.promote(None, &w.id.to_string(), true).unwrap();
+        assert_eq!(p.started_from.len(), 40);
+        // existing branch in WSL → refused
+        let w4 = cron_change(&x, "rh/deps/bump-4");
+        x.hub.capture(None, &w4.id.to_string()).unwrap();
+        sh(&x.wsl, "git branch rh/deps/bump-4");
+        assert!(format!(
+            "{:#}",
+            x.hub.promote(None, &w4.id.to_string(), true).unwrap_err()
+        )
+        .contains("already exists"));
     }
 
     #[test]

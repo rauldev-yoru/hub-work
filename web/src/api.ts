@@ -97,6 +97,7 @@ export interface Report {
 
 export interface Listing {
   project: string;
+  server_clone?: "readonly" | "normal";
   max_worktrees: number;
   managed: number;
   offline: Side[];
@@ -107,6 +108,14 @@ export interface Project {
   name: string;
   max_worktrees: number;
   sides: Side[];
+  /** readonly: the server clone can't commit/push (Yape); normal: personal projects */
+  server_clone?: "readonly" | "normal";
+  active?: boolean;
+}
+
+export interface ProjectFocus {
+  project: string | null;
+  active: { project: string; worktree_id: number; side: Side; branch: string | null; path: string } | null;
 }
 
 async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -127,6 +136,8 @@ type Msg = { message: string };
 
 export const api = {
   projects: () => req<Project[]>("GET", "/api/projects"),
+  activeProject: () => req<ProjectFocus>("GET", "/api/active-project"),
+  setActiveProject: (project: string) => req<ProjectFocus>("POST", "/api/active-project", { project }),
   list: (p: string) => req<Listing>("GET", `${P(p)}/worktrees`),
   sync: (p: string) => req<{ adopted: string[] }>("POST", `${P(p)}/sync`),
   create: (p: string, branch: string, side: Side) =>

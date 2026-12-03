@@ -4,9 +4,18 @@ import { Badge } from "../../ui/badge";
 import { ErrorBox, PageHeader } from "../../shell/Page";
 import { ActivityRow, SliceMeter } from "./ActivityBits";
 import { useActivity } from "./useActivity";
+import { useState } from "react";
+import { Button } from "../../ui/button";
+import { ProjectSwitcher, useProject } from "../../lib/project";
+import type { ActivitySnapshot } from "./api";
 
 export default function ActivityModule() {
-  const { data, error } = useActivity();
+  const { data: raw, error } = useActivity();
+  const { project, projects } = useProject();
+  const [all, setAll] = useState(() => localStorage.getItem("hw.activity.all") === "1");
+  const mine = <T extends { project?: string | null }>(xs: T[]) =>
+    all || projects.length < 2 || !project ? xs : xs.filter((i) => !i.project || i.project === project);
+  const data: ActivitySnapshot | null = raw && { ...raw, running: mine(raw.running), queued: mine(raw.queued), recent: mine(raw.recent) };
   return (
     <>
       <PageHeader
@@ -15,6 +24,17 @@ export default function ActivityModule() {
         actions={
           data && (
             <>
+              <ProjectSwitcher />
+              {projects.length > 1 && (
+                <Button
+                  onClick={() => {
+                    localStorage.setItem("hw.activity.all", all ? "0" : "1");
+                    setAll(!all);
+                  }}
+                >
+                  {all ? "Todos los proyectos" : `Solo ${project}`}
+                </Button>
+              )}
               <Badge tone={data.heavy_running >= data.max_heavy_jobs ? "warn" : "neutral"} className="tabular-nums">
                 <Gauge className="size-3.5" /> pesados {data.heavy_running}/{data.max_heavy_jobs}
               </Badge>

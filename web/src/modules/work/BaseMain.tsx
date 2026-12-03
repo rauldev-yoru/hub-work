@@ -111,7 +111,7 @@ export function UpdateMainSheet(props: {
       title={`Actualizar main · ${LABEL[side.side]}`}
       description={
         side.side === "wsl"
-          ? "fetch de origin + fast-forward de main en ~/Yape/app-yape-empresas-web. Solo fast-forward: si diverge o hay cambios, no toca nada."
+          ? "fetch de origin + fast-forward de main en el checkout principal de WSL. Solo fast-forward: si diverge o hay cambios, no toca nada."
           : "fetch de origin + fast-forward de main en el clon de solo lectura del server."
       }
       footer={

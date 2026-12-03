@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Laptop, Loader2, Plus, RefreshCw, Server, Sparkles, Trash2 } from "lucide-react";
-import { api, type BaseSide, type Listing, type Project, type Side, type WorktreeView } from "../../api";
+import { api, type BaseSide, type Listing, type Side, type WorktreeView } from "../../api";
+import { ProjectSwitcher, useProject } from "../../lib/project";
 import { BaseBar, UpdateMainSheet } from "./BaseMain";
 import { cn, errText } from "../../lib/cn";
 import { Badge } from "../../ui/badge";
@@ -17,8 +18,7 @@ const SideIcon = ({ s }: { s: Side }) => (s === "server" ? <Server /> : <Laptop 
 
 export default function WorkModule() {
   const toast = useToast();
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [project, setProject] = useState<string>(() => localStorage.getItem("hw.project") ?? "");
+  const { projects, project, error: projErr } = useProject();
   const [data, setData] = useState<Listing | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -41,15 +41,11 @@ export default function WorkModule() {
     }
   }, [project]);
 
+  // a project switch must not show the previous project's cards meanwhile
   useEffect(() => {
-    api
-      .projects()
-      .then((ps) => {
-        setProjects(ps);
-        setProject((cur) => (ps.find((p) => p.name === cur) ? cur : (ps[0]?.name ?? "")));
-      })
-      .catch((e) => setErr(errText(e)));
-  }, []);
+    setData(null);
+    setBase(null);
+  }, [project]);
 
   // Poll faster while a validation/promotion runs. Depend on the derived boolean, never on `data` (fetch loop).
   const anyRunning = !!data?.worktrees.some(
@@ -77,7 +73,6 @@ export default function WorkModule() {
 
   useEffect(() => {
     if (!project) return;
-    localStorage.setItem("hw.project", project);
     refresh();
     const t = setInterval(() => document.visibilityState === "visible" && refresh(), anyRunning ? 3000 : 8000);
     return () => clearInterval(t);
@@ -127,18 +122,7 @@ export default function WorkModule() {
         subtitle="Worktrees por proyecto, en el server y en el PC"
         actions={
           <>
-            {projects.length > 1 && (
-              <select
-                value={project}
-                onChange={(e) => setProject(e.target.value)}
-                className="h-11 rounded-xl border border-line bg-surface px-3 text-sm"
-                aria-label="Proyecto"
-              >
-                {projects.map((p) => (
-                  <option key={p.name} value={p.name}>{p.name}</option>
-                ))}
-              </select>
-            )}
+            <ProjectSwitcher />
             <Button
               disabled={!!busy || !project}
               onClick={() => run("sync", () => api.sync(project), (r) => `Sync: ${r.adopted.length} externos nuevos`)}
@@ -151,7 +135,7 @@ export default function WorkModule() {
           </>
         }
       />
-      {err && <ErrorBox>{err}</ErrorBox>}
+      {(err || projErr) && <ErrorBox>{err ?? projErr}</ErrorBox>}
       <BaseBar sides={base} onOpen={setMainFor} />
 
       {/* active context + capacity */}
@@ -166,6 +150,9 @@ export default function WorkModule() {
               <div className="truncate font-mono text-lg sm:text-xl">{active.branch ?? "(detached)"}</div>
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <Badge tone="accent">{project}</Badge>
+                {active.side === "server" && data?.server_clone && (
+                  <Badge>{data.server_clone === "readonly" ? "server solo lectura" : "server: commit/push OK"}</Badge>
+                )}
                 <Badge>{SIDE_LABEL[active.side]}</Badge>
                 {active.port && <Badge className="font-mono">:{active.port}</Badge>}
                 <span className="min-w-0 truncate font-mono text-xs text-muted">{active.path}</span>
@@ -296,7 +283,7 @@ export default function WorkModule() {
         open={!!promoteFor}
         onClose={() => setPromoteFor(null)}
         title={promoteFor ? `Promover a WSL · #${promoteFor.wt.id}` : ""}
-        description="Crea la misma rama en un worktree nuevo de WSL (~/Yape/wt) con el cambio SIN commitear. No hace fetch ni push: tú revisas, commiteas firmado y haces push."
+        description="Crea la misma rama en un worktree nuevo de WSL con el cambio SIN commitear. No hace fetch ni push: tú revisas, commiteas firmado y haces push."
         footer={
           promoteFor && (
             <>

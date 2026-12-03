@@ -66,7 +66,7 @@ Módulo Work:
 
 - Contexto activo, worktrees por lado (server / WSL), crear desde rama existente, activar, gestionar externos.
 - Dev server: levantar/parar (proceso desacoplado, log en `~/.local/state/hub-work/dev/<id>.log` del lado), logs en vivo, abrir app.
-- VS Code por deep link (`editor_url`), actualizar (fetch + ff-only; solo donde `update = true`).
+- "Abrir en PC" (botón principal, sirve desde la tablet): el hub corre el CLI de VS Code del PC vía interop de WSL (`pc_code`, `editor_remote` por lado: `wsl+Ubuntu` / `ssh-remote+homelab`); el deep link `editor_url` queda como enlace "aquí" solo en escritorio. Actualizar (fetch + ff-only; solo donde `update = true`).
 
 ```
 cd web && npm ci && npm run build && rm -rf ~/.local/share/hub-work/web && cp -r dist ~/.local/share/hub-work/web

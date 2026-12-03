@@ -177,3 +177,89 @@ Sources, merged and de-duplicated per (worktree, kind):
 Progress = elapsed / mean historical duration of the same check kind in the project
 (reports + finished activities); indeterminate without history. Slice usage (memory current/max,
 CPU %, tasks) is reported per side. Plugin tool: `hw_activity`.
+
+## Zellij (Fase B)
+
+Layouts por worktree generados por el hub + plugin WASM de estado con sincronización
+de "activo" en ambos sentidos.
+
+### Layouts
+
+```sh
+hw layout 19                 # un worktree (id o rama): una pestaña con su nombre de rama
+hw layout --all              # todos los worktrees gestionados, foco en el activo
+hw layout 19 --viewer server # generado para un Zellij que corre en el server
+curl -s https://homelab.tail108b7d.ts.net:8796/api/projects/yape/worktrees/19/layout > wt.kdl
+curl -s https://homelab.tail108b7d.ts.net:8796/api/zellij/layout > hub.kdl   # = --all (o /api/projects/{p}/layout)
+```
+
+Cada pestaña: `shell` (55 %) + pila con `dev` (tail -F del log del dev server que arranca el hub,
+`~/.local/state/hub-work/dev/<id>.log` del lado del worktree), `tests` (`watch_cmd` del lado;
+**arranca suspendido**, Enter para lanzarlo — nada pesado corre solo) y `lazygit` (si no está
+instalado en ese lado, avisa y deja un shell). Arriba la tab-bar, abajo el plugin `zellij-hub`.
+
+- Worktree del mismo lado que Zellij (`[zellij].viewer`, por defecto `wsl`): `cwd` local.
+- Worktree del otro lado: los paneles entran por ssh (`ssh -t homelab …` desde WSL — el mismo
+  alias que usa VS Code Remote-SSH; `ssh -t wsl-pc …` si Zellij corre en el server). Si ssh
+  falla, el panel muestra el error y queda en "Enter para reintentar": no hay reintentos solos.
+- Nombre de pestaña = rama; si una rama existe en varios lados se añade ` @side` (y ` #id` si
+  sigue ambigua). El hub es la única fuente de esos nombres (`/api/zellij/status` los publica).
+
+Config (opcional, valores por defecto):
+
+```toml
+[zellij]
+viewer = "wsl"
+server_host = "homelab"
+plugin = "file:~/.config/zellij/plugins/zellij-hub.wasm"
+hub_url = "https://homelab.tail108b7d.ts.net:8796"
+
+[projects.yape.server]
+watch_cmd = "npx vitest --maxWorkers=2"   # panel tests (suspendido al abrir)
+```
+
+### Plugin `zellij-hub` (crates/zellij-hub, wasm32-wasip1, zellij-tile =0.46.1)
+
+Barra de 1 línea: `● rama · lado · heavy n/max · ✓ ok` de la pestaña enfocada (`●` = es el activo
+del hub, `○` = no). Pestañas que no son worktrees muestran el activo del hub.
+
+- Solo la instancia de la pestaña enfocada consulta el hub (una por pestaña ≠ N pollers):
+  `GET /api/zellij/status` cada 5 s (solo DB + /proc en el hub, sin git ni ssh).
+- Fallo → backoff exponencial 10/20/40/60 s y un discreto `hub offline`; sin reintentos en ráfaga.
+- Zellij → hub: enfocar una pestaña de worktree hace `POST /api/projects/{p}/use` (con
+  `X-Hub-Action: 1`) tras 1 s de debounce; un fallo no se reintenta.
+- Hub → Zellij: cuando el activo del hub *cambia* (`hw use`, web, agente) salta a su pestaña.
+  Sin bucles: no salta con un cambio local pendiente/en vuelo, el primer poll de una instancia
+  es solo línea base, y la pestaña a la que salta ya coincide con el activo (no re-postea).
+
+Build (en el server):
+
+```sh
+rustup target add wasm32-wasip1
+cd crates/zellij-hub
+cargo test --lib && cargo clippy --target wasm32-wasip1 --all-targets -- -D warnings
+cargo build --release --target wasm32-wasip1
+# → crates/zellij-hub/target/wasm32-wasip1/release/zellij-hub.wasm (~1.3 MB)
+```
+
+Instalación en WSL (Raul; Zellij ≥ 0.46.1, misma versión que `zellij-tile`):
+
+```sh
+mkdir -p ~/.config/zellij/plugins ~/.config/zellij/layouts
+scp homelab:projects/hub-work/crates/zellij-hub/target/wasm32-wasip1/release/zellij-hub.wasm ~/.config/zellij/plugins/
+curl -s https://homelab.tail108b7d.ts.net:8796/api/zellij/layout > ~/.config/zellij/layouts/hub.kdl
+zellij --layout hub          # o: zellij -s hub --new-session-with-layout ~/.config/zellij/layouts/hub.kdl
+```
+
+La primera vez el plugin pide permisos (ReadApplicationState, ChangeApplicationState,
+WebAccess): enfocar la barra y pulsar `y`; Zellij los recuerda. Para regenerar tras crear o
+borrar worktrees: vuelve a bajar `hub.kdl` (o `zellij action new-tab --layout wt.kdl` para
+añadir solo uno). Para usar el plugin en layouts propios:
+
+```kdl
+pane size=1 borderless=true {
+    plugin location="file:~/.config/zellij/plugins/zellij-hub.wasm" {
+        hub_url "https://homelab.tail108b7d.ts.net:8796"
+    }
+}
+```

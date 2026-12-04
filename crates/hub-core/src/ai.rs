@@ -109,7 +109,13 @@ impl LabelRow {
                 None
             },
             head: self.ai_head.clone(),
-            stale: ai && head.is_some() && self.ai_head.as_deref() != head,
+            stale: ai
+                && match (head, self.ai_head.as_deref()) {
+                    // ls reports a short sha, the label stores the full one
+                    (Some(h), Some(a)) => !(a.starts_with(h) || h.starts_with(a)),
+                    (Some(_), None) => true,
+                    _ => false,
+                },
             error: self.ai_error.clone(),
             model: self.ai_model.clone(),
             ms: self.ai_ms,
@@ -363,6 +369,10 @@ mod tests {
         };
         let v = r.view(Some("h2")).unwrap();
         assert_eq!((v.title.as_deref(), v.stale), (Some("AI"), true));
+        assert!(
+            !r.view(Some("h")).unwrap().stale,
+            "short sha prefix = same head"
+        );
         r.title = Some("Mío".into());
         let v = r.view(Some("h1")).unwrap();
         assert_eq!(

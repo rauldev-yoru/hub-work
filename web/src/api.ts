@@ -84,6 +84,38 @@ export interface BaseSide {
   error: string | null;
 }
 
+/** One signing cache in WSL (gpg-agent / ssh-agent). */
+export interface LockState {
+  /** unknown = cached but the unlock start was not recorded (no timer) */
+  state: "unlocked" | "unknown" | "locked";
+  expires_at: number | null;
+  /** seconds left at `checked_at` (count down client-side from the fetch time) */
+  remaining_s: number | null;
+  /** false: upper bound (sliding default-cache-ttl < max-cache-ttl) */
+  exact: boolean;
+  since: number | null;
+  source: "hub" | "terminal" | string | null;
+}
+
+export interface UnlockStatus {
+  offline: boolean;
+  error: string | null;
+  checked_at: number;
+  key: string | null;
+  gpg: LockState | null;
+  /** null: no ssh-agent configured for WSL */
+  ssh: LockState | null;
+  default_cache_ttl: number | null;
+  max_cache_ttl: number | null;
+  rule: string | null;
+}
+
+export interface UnlockResult {
+  ok: boolean;
+  messages: string[];
+  status: UnlockStatus;
+}
+
 export interface PromoteStarted {
   changeset_id: number;
   status: "running";
@@ -174,5 +206,9 @@ export const api = {
   /** human-only: the passphrase is sent once (HTTPS over the tailnet) and never stored */
   baseUpdate: (p: string, side: Side, passphrase?: string) =>
     req<BaseUpdate>("POST", `${P(p)}/base/${side}/update`, passphrase ? { passphrase } : {}),
+  unlockStatus: () => req<UnlockStatus>("GET", "/api/wsl/unlock"),
+  /** human-only "Desbloquear firma": passphrases sent once (HTTPS over the tailnet), never stored */
+  unlock: (passphrase: string, ssh: boolean, sshPassphrase?: string) =>
+    req<UnlockResult>("POST", "/api/wsl/unlock", { passphrase, ssh, ssh_passphrase: sshPassphrase || null }),
   validate: (p: string, id: number) => req<{ report_id: number; status: "running" | "queued"; queue_position?: number }>("POST", `${WT(p, id)}/validate`),
 };

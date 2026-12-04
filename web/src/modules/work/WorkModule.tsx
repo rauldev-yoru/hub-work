@@ -3,6 +3,7 @@ import { Laptop, Loader2, Plus, RefreshCw, Server, Sparkles, Trash2 } from "luci
 import { api, type BaseSide, type Listing, type Side, type WorktreeView } from "../../api";
 import { ProjectSwitcher, useProject } from "../../lib/project";
 import { BaseBar, UpdateMainSheet } from "./BaseMain";
+import { UnlockBar } from "../unlock/Unlock";
 import { cn, errText } from "../../lib/cn";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
@@ -137,6 +138,7 @@ export default function WorkModule() {
       />
       {(err || projErr) && <ErrorBox>{err ?? projErr}</ErrorBox>}
       <BaseBar sides={base} onOpen={setMainFor} />
+      {sides.includes("wsl") && <UnlockBar />}
 
       {/* active context + capacity */}
       <div className="mb-6 grid gap-3 md:grid-cols-[1fr_auto]">

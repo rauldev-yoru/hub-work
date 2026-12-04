@@ -26,7 +26,7 @@ impl Secret {
     pub fn new(s: String) -> Self {
         Secret(s.into_bytes())
     }
-    fn bytes(&self) -> &[u8] {
+    pub(crate) fn bytes(&self) -> &[u8] {
         &self.0
     }
 }
@@ -139,6 +139,7 @@ pub fn explain(code: i32, stderr: &str) -> String {
 /// Script that adds the side's key to the agent reading the passphrase from
 /// stdin. The askpass helper holds no secret (reads `$HUB_PP` from its env)
 /// and answers only once, so a wrong passphrase fails instead of looping.
+/// On success the load time + TTL are recorded for the unlock timer.
 pub fn ssh_add_script(sock: &str, key: Option<&str>, ttl: u32) -> String {
     let key = match key {
         Some(k) => qp(k),
@@ -151,8 +152,10 @@ pub fn ssh_add_script(sock: &str, key: Option<&str>, ttl: u32) -> String {
          d=$(mktemp -d) || exit 90; trap 'rm -rf \"$d\"' EXIT; \
          IFS= read -r HUB_PP || exit 91; export HUB_PP; \
          printf '%s\\n' '#!/bin/sh' '[ -e \"$0.used\" ] && exit 1' ': > \"$0.used\"' 'printf \"%s\\n\" \"$HUB_PP\"' > \"$d/ap\"; chmod 700 \"$d/ap\"; \
-         SSH_ASKPASS=\"$d/ap\" SSH_ASKPASS_REQUIRE=force DISPLAY=hub:0 ssh-add -t {ttl} \"$k\" </dev/null 2>&1; rc=$?; unset HUB_PP; exit $rc",
-        s = sock_expr(sock)
+         SSH_ASKPASS=\"$d/ap\" SSH_ASKPASS_REQUIRE=force DISPLAY=hub:0 ssh-add -t {ttl} \"$k\" </dev/null 2>&1; rc=$?; unset HUB_PP; \
+         [ $rc = 0 ] && {{ {rec}\nhub_unlock_record ssh {ttl} hub; }}; exit $rc",
+        s = sock_expr(sock),
+        rec = crate::unlock::RECORD_FN
     )
 }
 
@@ -424,9 +427,10 @@ mod tests {
         let root = t.path().to_path_buf();
         sh(&root, "git init -q --bare -b main origin.git && git clone -q origin.git up 2>/dev/null && cd up && echo a > f && git add f && git -c user.email=a@b -c user.name=t commit -qm a && git push -q origin main && cd .. && git clone -q origin.git server && git clone -q origin.git wsl");
         let cfg = Config::parse(&format!(
-            "wsl_host = \"local\"\n[projects.p.server]\nrepo_path = {s:?}\nworktree_root = \"/x\"\nport_base = 3200\n[projects.p.wsl]\nrepo_path = {w:?}\nworktree_root = \"/y\"\nport_base = 3100\n{wsl_extra}\n",
+            "wsl_host = \"local\"\nwsl_prelude = [\"export HUB_UNLOCK_STATE={u}\"]\n[projects.p.server]\nrepo_path = {s:?}\nworktree_root = \"/x\"\nport_base = 3200\n[projects.p.wsl]\nrepo_path = {w:?}\nworktree_root = \"/y\"\nport_base = 3100\n{wsl_extra}\n",
             s = root.join("server").to_str().unwrap(),
             w = root.join("wsl").to_str().unwrap(),
+            u = root.join("unlock.json").to_str().unwrap(),
         ))
         .unwrap();
         let hub = Hub::new(cfg, &root.join("state")).unwrap();
@@ -578,6 +582,15 @@ mod tests {
             &format!("SSH_AUTH_SOCK={} ssh-add -l", q(sock.to_str().unwrap())),
         );
         assert!(listed.contains("hubtest"), "{listed}");
+        // the load is recorded for the unlock timer (and only the load)
+        let rec = crate::unlock::parse_record(
+            &std::fs::read_to_string(f.root.join("unlock.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            (rec.ssh_ttl, rec.ssh_source.as_deref(), rec.gpg_at),
+            (Some(AGENT_TTL as i64), Some("hub"), None)
+        );
         let st = f.hub.base_status(None, &[]).unwrap();
         assert_eq!(
             st.iter().find(|s| s.side == Side::Wsl).unwrap().agent_ready,

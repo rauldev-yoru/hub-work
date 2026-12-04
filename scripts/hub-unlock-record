@@ -1,0 +1,23 @@
+#!/bin/sh
+# hub-unlock-record <gpg|ssh> <ttl-seconds> [source]
+# Records when a signing cache was unlocked so the hub (web chip, agent context)
+# can show the remaining time. Called by Raul's terminal unlock script; the hub
+# itself writes the same file. Never prints secrets, never fails the caller.
+# Generated from crates/hub-core/src/unlock.rs RECORD_FN (a test keeps them equal).
+hub_unlock_record() {
+  f="${HUB_UNLOCK_STATE:-$HOME/.local/state/hub-work/unlock.json}"
+  mkdir -p "$(dirname "$f")" 2>/dev/null || return 0
+  o=$(cat "$f" 2>/dev/null | tr -d '\n')
+  _g() { v=$(printf '%s' "$o" | grep -o "\"$1\":[^,}]*" | head -n1 | cut -d: -f2- | tr -d '"'); case "$v" in null) ;; *) printf '%s' "$v" | tr -cd "$2";; esac; }
+  _n() { if [ -n "$1" ]; then printf '%s' "$1"; else printf null; fi; }
+  _s() { if [ -n "$1" ]; then printf '"%s"' "$1"; else printf null; fi; }
+  t=$(printf '%s' "$2" | tr -cd '0-9'); s=$(printf '%s' "$3" | tr -cd 'a-z'); n=$(date +%s)
+  ga=$(_g gpg_at 0-9); gt=$(_g gpg_ttl 0-9); gs=$(_g gpg_source a-z); sa=$(_g ssh_at 0-9); st=$(_g ssh_ttl 0-9); ss=$(_g ssh_source a-z)
+  case "$1" in gpg) ga=$n; gt=$t; gs=$s;; ssh) sa=$n; st=$t; ss=$s;; *) return 0;; esac
+  printf '{"gpg_at":%s,"gpg_ttl":%s,"gpg_source":%s,"ssh_at":%s,"ssh_ttl":%s,"ssh_source":%s}\n' \
+    "$(_n "$ga")" "$(_n "$gt")" "$(_s "$gs")" "$(_n "$sa")" "$(_n "$st")" "$(_s "$ss")" > "$f.tmp" 2>/dev/null \
+    && mv -f "$f.tmp" "$f" 2>/dev/null
+  return 0
+}
+hub_unlock_record "$1" "$2" "${3:-terminal}"
+exit 0

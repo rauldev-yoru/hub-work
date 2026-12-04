@@ -9,4 +9,5 @@ pub mod model;
 pub mod monitor;
 pub mod onboard;
 pub mod state;
+pub mod unlock;
 pub mod zellij;

@@ -134,6 +134,35 @@ web; sin CORS una página ajena no puede) → `{status: updated|up_to_date|needs
 - No es herramienta del plugin ni comando de agentes: actualizar main en WSL es decisión de Raul.
 
 
+## "Desbloquear firma" (acción humana, solo web)
+
+Chip global **Firma: 1h 42m** (cabecera, junto a actividad; verde, ámbar < 15 min, gris bloqueada) y franja
+"Firma WSL" en Work junto a "Actualizar main". Al tocarlos se abre la hoja con la passphrase.
+
+- `POST /api/wsl/unlock` (`X-Hub-Action: 1`; body `{passphrase, ssh?, ssh_passphrase?}`): la passphrase va por
+  **stdin** a `gpg --batch --pinentry-mode loopback --passphrase-fd 0 --local-user <user.signingkey> --clearsign /dev/null`
+  en WSL; queda en gpg-agent con su TTL normal. Nunca en args/env/archivos/logs/DB (test con llave GPG
+  desechable en un `GNUPGHOME` temporal + chequeo de `ps`). Loopback lo permite gpg-agent por defecto
+  (`no-allow-loopback-pinentry` no está puesto): no se toca `gpg-agent.conf`. Si la firma ya está en caché
+  no se toca (el tiempo no cambia). Casilla opcional: cargar también la llave SSH (`ssh-add -t 7200`, mismo
+  askpass de un solo uso que "Actualizar main"; passphrase SSH vacía = la misma). Errores en español
+  ("Passphrase incorrecta…"). No es tool del plugin ni comando del CLI.
+- `GET /api/wsl/unlock`: un solo `ssh wsl-pc` (~250 ms), caché 10 s (30 s si offline, single-flight, sin
+  reintentos). Estado real = `KEYINFO --list` (flag cached de los keygrips con capacidad de firma) y
+  `ssh-add -l`; tiempo restante = marca registrada en WSL `~/.local/state/hub-work/unlock.json`
+  (`{gpg_at,gpg_ttl,gpg_source,ssh_at,ssh_ttl,ssh_source}`), escrita por el hub (también al cargar la llave
+  en "Actualizar main") y por la terminal vía `scripts/hub-unlock-record` (instalado en WSL `~/.local/bin`).
+  Cached sin marca vigente → "desbloqueada (tiempo desconocido)"; marca vigente pero no cached → bloqueada.
+- Regla de expiración (gpg-agent): una entrada cae si `último uso + default-cache-ttl` o
+  `desbloqueo + max-cache-ttl` pasan. Con la config de Raul (`default = max = 7200`) la expiración es
+  exactamente `desbloqueo + 7200`; si `default < max`, el hub muestra "≤" (cota superior).
+- El cliente cuenta hacia atrás desde `remaining_s` (sin desfase de reloj con WSL). Hub-server refresca
+  cada 5 min y publica `~/.local/state/hub-work/unlock_status.json`, que el plugin de Hermes usa para el
+  contexto ("Firma WSL: desbloqueada (1h38m restantes)" / "bloqueada") — solo estado.
+- Hook de terminal (script de Raul `unlock_signing_session.sh`): llama
+  `~/.local/bin/hub-unlock-record gpg <max-cache-ttl> terminal` solo si la llave no estaba ya en caché, y
+  `… ssh <ttl> terminal` tras `ssh-add -t`.
+
 ## Heavy-job limit, queue and resource containment
 
 - `max_worktrees` (per project) caps managed worktrees (Yape: 10). Idle worktrees only cost disk.

@@ -529,6 +529,100 @@ async fn base_update(
     .await??;
     Ok(Json(v))
 }
+
+// ── "Desbloquear firma" (human-only: web sheet, never a plugin tool) ────────
+
+/// Last WSL unlock status (single-flight: concurrent GETs wait for one probe).
+fn unlock_cache() -> &'static Mutex<Option<(Instant, Value)>> {
+    static C: OnceLock<Mutex<Option<(Instant, Value)>>> = OnceLock::new();
+    C.get_or_init(|| Mutex::new(None))
+}
+
+/// Status file read by the Hermes plugin (no network in pre_llm_call).
+fn unlock_publish(dir: &std::path::Path, v: &Value) {
+    let tmp = dir.join("unlock_status.json.tmp");
+    if std::fs::write(&tmp, v.to_string()).is_ok() {
+        let _ = std::fs::rename(&tmp, dir.join("unlock_status.json"));
+    }
+}
+
+/// Cached probe: `max_age` for a reachable PC, 30 s when offline (no ssh storms).
+fn unlock_probe(h: &Shared, max_age: Duration) -> anyhow::Result<Value> {
+    let mut c = unlock_cache()
+        .lock()
+        .map_err(|_| anyhow::anyhow!("unlock cache poisoned"))?;
+    if let Some((t, v)) = c.as_ref() {
+        let offline = v.get("offline").and_then(Value::as_bool) == Some(true);
+        if t.elapsed()
+            < if offline {
+                max_age.max(Duration::from_secs(30))
+            } else {
+                max_age
+            }
+        {
+            return Ok(v.clone());
+        }
+    }
+    let (job, dir) = {
+        let g = h.lock().map_err(|_| anyhow::anyhow!("hub lock poisoned"))?;
+        (g.unlock_job(), g.state_dir.clone())
+    };
+    let v = serde_json::to_value(job.status())?;
+    unlock_publish(&dir, &v);
+    *c = Some((Instant::now(), v.clone()));
+    Ok(v)
+}
+
+async fn unlock_status(State(h): State<Shared>) -> ApiResult {
+    let v =
+        tokio::task::spawn_blocking(move || unlock_probe(&h, Duration::from_secs(10))).await??;
+    Ok(Json(v))
+}
+
+#[derive(Deserialize)]
+struct UnlockReq {
+    /// GPG passphrase; never logged or stored
+    passphrase: String,
+    /// also load the ssh key if the agent has none
+    #[serde(default)]
+    ssh: bool,
+    /// ssh key passphrase (empty = same as GPG)
+    #[serde(default)]
+    ssh_passphrase: Option<String>,
+}
+
+async fn unlock(
+    State(h): State<Shared>,
+    headers: HeaderMap,
+    Json(r): Json<UnlockReq>,
+) -> ApiResult {
+    require_action(&headers)?;
+    if r.passphrase.is_empty() {
+        return Err(ApiError(anyhow::anyhow!("falta la passphrase")));
+    }
+    let pass = Secret::new(r.passphrase);
+    let ssh = r
+        .ssh
+        .then(|| Secret::new(r.ssh_passphrase.unwrap_or_default()));
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        // serialize with status probes; ssh/gpg run without the hub lock
+        let mut c = unlock_cache()
+            .lock()
+            .map_err(|_| anyhow::anyhow!("unlock cache poisoned"))?;
+        let (job, dir) = {
+            let g = h.lock().map_err(|_| anyhow::anyhow!("hub lock poisoned"))?;
+            (g.unlock_job(), g.state_dir.clone())
+        };
+        let res = job.unlock(pass, ssh)?;
+        let st = serde_json::to_value(&res.status)?;
+        unlock_publish(&dir, &st);
+        *c = Some((Instant::now(), st));
+        Ok(serde_json::to_value(res)?)
+    })
+    .await??;
+    Ok(Json(v))
+}
+
 #[derive(Deserialize, Default)]
 struct LayoutQuery {
     #[serde(default)]
@@ -730,6 +824,7 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/changesets/{id}/diff", get(changeset_diff))
         .route("/api/projects/{p}/base", get(base_status))
         .route("/api/projects/{p}/base/{side}/update", post(base_update))
+        .route("/api/wsl/unlock", get(unlock_status).post(unlock))
         .route("/api/activity", get(activity))
         .route("/api/activity/roots", get(activity_roots))
         .route("/api/activity/hook/start", post(hook_start))
@@ -830,6 +925,16 @@ async fn main() -> anyhow::Result<()> {
                 eprintln!("scan: {e:#}");
             }
             std::thread::sleep(Duration::from_secs(gap));
+        });
+    }
+    // WSL signing status for the plugin context: one cheap probe every 5 min
+    {
+        let h = shared.clone();
+        tokio::task::spawn_blocking(move || loop {
+            if let Err(e) = unlock_probe(&h, Duration::from_secs(240)) {
+                eprintln!("unlock status: {e:#}");
+            }
+            std::thread::sleep(Duration::from_secs(300));
         });
     }
     // AI labels (optional; idle unless [ai] enabled)

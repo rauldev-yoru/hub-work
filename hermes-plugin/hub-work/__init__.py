@@ -115,6 +115,47 @@ def active_context_text(a: dict | None, project: str | None = None) -> str | Non
             f"without naming a branch, it applies to this worktree. {how}")
 
 
+def _fmt_min(s: float) -> str:
+    m = max(0, int(s // 60))
+    return f"{m // 60}h{m % 60:02d}m" if m >= 60 else f"{m}m"
+
+
+def unlock_context_text(st: dict | None, now: float | None = None) -> str | None:
+    """WSL signing status (status only: there is NO unlock tool — unlocking is
+    Raul's 'Desbloquear firma' button in the hub web). Read from the file the
+    hub-server refreshes every ≤5 min; no network here."""
+    if not st:
+        return None
+    now = time.time() if now is None else now
+    age = now - (st.get("checked_at") or now)
+    stale = f" (estado de hace {int(age // 60)} min)" if age > 600 else ""
+    if st.get("offline"):
+        return f"[hub-work] Firma WSL: PC offline{stale}."
+    g = st.get("gpg") or {}
+    state = g.get("state")
+    if state == "unlocked" and g.get("remaining_s") is not None:
+        left = g["remaining_s"] - age
+        if left <= 0:
+            state = "locked"
+        else:
+            bound = "" if g.get("exact", True) else " como máximo"
+            return (f"[hub-work] Firma WSL: desbloqueada ({_fmt_min(left)}{bound} restantes){stale} — "
+                    f"commits firmados en WSL posibles.")
+    if state == "unknown":
+        return f"[hub-work] Firma WSL: desbloqueada (tiempo desconocido){stale} — commits firmados en WSL posibles."
+    if state == "locked":
+        return (f"[hub-work] Firma WSL: bloqueada{stale} — un commit firmado en WSL fallará; pide a Raul "
+                f"'Desbloquear firma' en el hub (no hay tool para desbloquear).")
+    return None
+
+
+def read_unlock() -> dict | None:
+    try:
+        return json.loads((STATE / "unlock_status.json").read_text())
+    except Exception:
+        return None
+
+
 # ── activity hooks ──────────────────────────────────────────────────────────
 HOOK_TIMEOUT = 2
 _HEAVY = re.compile(r"\b(tsc|eslint|lint|vitest|jest|test|build|typecheck)\b")
@@ -253,7 +294,7 @@ def _tool_signatures() -> str:
 
 
 def _pre_llm_call(**kwargs):
-    parts = [active_context_text(read_active(), read_active_project())]
+    parts = [active_context_text(read_active(), read_active_project()), unlock_context_text(read_unlock())]
     parts.append(f"[hub-work] Tools (deferred; call directly with tool_call, no search needed): {_tool_signatures()}")
     return {"context": "\n".join(p for p in parts if p)}
 

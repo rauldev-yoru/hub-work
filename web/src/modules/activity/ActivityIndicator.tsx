@@ -22,7 +22,7 @@ export function ActivityIndicator() {
       to="/actividad"
       aria-label={`Actividad: ${n} corriendo, ${q} en cola`}
       className={cn(
-        "fixed top-3 right-3 z-50 flex min-h-11 items-center gap-2 rounded-full border px-3 text-sm backdrop-blur transition-colors",
+        "flex min-h-11 items-center gap-2 rounded-full border px-3 text-sm backdrop-blur transition-colors",
         on ? "border-info/40 bg-surface/90 text-ink" : "border-line bg-surface/70 text-muted hover:text-ink",
       )}
     >

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# hwz: open the hub-work Zellij session (plain terminal tab in ~; Alt+p opens
+# worktree tabs from the hub). Always starts CLEAN, never resurrects:
+#   - session running (attached elsewhere or detached) -> attach to it
+#   - session EXITED (resurrectable from the serialization cache) -> delete it,
+#     then start a fresh one with the base layout
+#   - no session -> start a fresh one
+# Env: HWZ_SESSION (default hub), HWZ_LAYOUT (default: layout "hub").
+set -uo pipefail
+S="${HWZ_SESSION:-hub}"
+L="${HWZ_LAYOUT:-hub}"
+cd ~ || exit 1
+line=$(zellij list-sessions -n 2>/dev/null | awk -v s="$S" '$1 == s' | head -1)
+if printf '%s' "$line" | grep -q 'EXITED'; then
+  zellij delete-session --force "$S" >/dev/null 2>&1
+fi
+# same mechanics as before: attach if live, else create with the base layout
+exec zellij attach -c "$S" options --default-layout "$L"

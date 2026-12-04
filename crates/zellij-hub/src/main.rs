@@ -1,5 +1,8 @@
 //! Zellij status plugin for hub-work. Logic lives in `lib.rs` (host-tested);
 //! this file only wires Zellij events to it and performs its actions.
+//! Permissions: ReadApplicationState (tabs/panes), ChangeApplicationState
+//! (go_to_tab_name, set_selectable), WebAccess (GET status only — the plugin
+//! never changes the hub's active worktree).
 use std::collections::BTreeMap;
 use zellij_hub::{render_line, Action, Core, Status};
 use zellij_tile::prelude::*;
@@ -28,25 +31,6 @@ impl Plugin {
                         HttpVerb::Get,
                         BTreeMap::new(),
                         vec![],
-                        ctx,
-                    );
-                }
-                Action::PostUse {
-                    project,
-                    worktree_id,
-                } => {
-                    let mut ctx = BTreeMap::new();
-                    ctx.insert("kind".into(), "use".into());
-                    ctx.insert("id".into(), worktree_id.to_string());
-                    let mut h = BTreeMap::new();
-                    h.insert("Content-Type".into(), "application/json".into());
-                    h.insert("X-Hub-Action".into(), "1".into());
-                    let body = serde_json::json!({ "sel": worktree_id.to_string() });
-                    web_request(
-                        format!("{}/api/projects/{project}/use", self.hub_url),
-                        HttpVerb::Post,
-                        h,
-                        body.to_string().into_bytes(),
                         ctx,
                     );
                 }
@@ -123,20 +107,12 @@ impl ZellijPlugin for Plugin {
             }
             Event::WebRequestResult(code, _h, body, ctx) => {
                 let ok = (200..300).contains(&code);
-                match ctx.get("kind").map(String::as_str) {
-                    Some("status") => {
-                        let st = ok
-                            .then(|| serde_json::from_slice::<Status>(&body).ok())
-                            .flatten();
-                        let a = self.core.on_status(st);
-                        self.run(a);
-                    }
-                    Some("use") => {
-                        if let Some(id) = ctx.get("id").and_then(|s| s.parse().ok()) {
-                            self.core.on_use(id, ok);
-                        }
-                    }
-                    _ => {}
+                if ctx.get("kind").map(String::as_str) == Some("status") {
+                    let st = ok
+                        .then(|| serde_json::from_slice::<Status>(&body).ok())
+                        .flatten();
+                    let a = self.core.on_status(st);
+                    self.run(a);
                 }
                 true
             }

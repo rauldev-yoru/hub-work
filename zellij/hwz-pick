@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # hub-work Alt+p picker (runs in a floating Zellij pane): fuzzy list of every
-# project's worktrees from the hub → Enter focuses its tab if open, otherwise
+# project's worktrees from the hub (managed + unmanaged "externo"; active first,
+# then managed, then externo) → Enter focuses its tab if open, otherwise
 # opens a new tab with the worktree layout (shell, dev log, tests suspended,
 # lazygit; server worktrees go through `ssh -t homelab`).
+# Read-only toward the hub: never POSTs `use` (the hub's active worktree is
+# only changed by the web/API, `hw use` or the agent).
 # Needs curl, jq, fzf. Hub URL: $HUB_WORK_URL (default: the tailnet hub).
 set -uo pipefail
 HUB="${HUB_WORK_URL:-https://homelab.tail108b7d.ts.net:8796}"
@@ -10,14 +13,24 @@ VIEWER="${HUB_WORK_VIEWER:-wsl}"
 
 pause() { read -rsn1 -p "$1 (tecla para cerrar)"; echo; }
 
-json=$(curl -sSf --max-time 20 "$HUB/api/zellij/picker") || { pause "hub no responde en $HUB"; exit 1; }
-# fields: tab, project, id, then the display line
-rows=$(jq -r '.[] | [ .tab, .project, (.worktree_id|tostring),
-  ( (if .active then "●" else " " end) + " " + .project + "\u0001" + ("#" + (.worktree_id|tostring)) + "\u0001" + .side
-    + "\u0001" + (.branch // "(detached)") + "\u0001" + .health + "\u0001" + (.validation // "sin validar")
+# every worktree of every project (managed + externo), active project first;
+# rows sorted: hub active, then managed, then externo
+projects=$(curl -sSf --max-time 20 "$HUB/api/projects") || { pause "hub no responde en $HUB"; exit 1; }
+json=$(jq -r 'sort_by(if .active then 0 else 1 end, .name) | .[].name' <<<"$projects" | while read -r p; do
+  curl -sSf --max-time 40 "$HUB/api/projects/$p/worktrees" || echo '{"worktrees":[]}'
+done | jq -s '[.[].worktrees[]]')
+# fields: tab, project, id, then the display line (tab = branch or #id, made unique)
+rows=$(jq -r '
+  to_entries | map(.value + {ord: .key}) | sort_by((if .active then 0 elif .managed then 1 else 2 end), .ord)
+  | (group_by(.branch // ("#" + (.id|tostring))) | map(select(length > 1) | .[].id)) as $dup
+  | .[] | ((.branch // ("#" + (.id|tostring))) + (if (.id as $i | $dup | index($i)) then " #" + (.id|tostring) else "" end)) as $tab
+  | [ $tab, .project, (.id|tostring),
+  ( (if .active then "●" else " " end) + " " + .project + "\u0001" + ("#" + (.id|tostring)) + "\u0001" + .side
+    + "\u0001" + (.branch // "(detached)") + "\u0001" + .health + "\u0001"
+    + (if .managed then (.report.status // "sin validar") else "externo" end)
     + (if .dev_running then "\u0001dev" else "" end) ) ] | @tsv' <<<"$json")
 if [ -z "$rows" ]; then
-  pause "No hay worktrees gestionados todavía (créalos con hw new / la web)."
+  pause "No hay worktrees todavía (créalos con hw new / la web)."
   exit 0
 fi
 open_tabs=$(zellij action query-tab-names 2>/dev/null || true)

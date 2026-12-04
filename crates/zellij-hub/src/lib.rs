@@ -2,20 +2,18 @@
 //! it is unit-tested on the host). `main.rs` feeds it events and performs the
 //! returned [`Action`]s.
 //!
-//! - Only the instance living in the focused tab ("leader") polls or posts:
+//! - Only the instance living in the focused tab ("leader") polls:
 //!   one plugin pane per tab must not mean N pollers.
 //! - Poll every [`POLL_SECS`]; failures back off exponentially up to
 //!   [`MAX_BACKOFF_SECS`] and the bar quietly says "hub offline".
-//! - Zellij → hub: focusing a mapped tab posts `use` after [`DEBOUNCE_SECS`].
-//! - Hub → Zellij: an *edge* in the hub's active worktree (hw use / web)
-//!   jumps to its tab. No jump while a local switch is pending or in flight,
-//!   and a new leader's first poll is only a baseline, so the two directions
-//!   cannot ping-pong.
+//! - Zellij is READ-ONLY toward the hub's active worktree: switching tabs
+//!   never changes it (only the hub web/API, `hw use` or the agent do).
+//! - Hub → Zellij: an *edge* in the hub's active worktree jumps to its tab
+//!   (if one is open). A new leader's first poll is only a baseline.
 use serde::Deserialize;
 
 pub const POLL_SECS: f64 = 5.0;
 pub const MAX_BACKOFF_SECS: f64 = 60.0;
-pub const DEBOUNCE_SECS: f64 = 1.0;
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct TabMap {
@@ -42,7 +40,6 @@ pub struct Status {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     FetchStatus,
-    PostUse { project: String, worktree_id: i64 },
     GoToTab(String),
 }
 
@@ -60,10 +57,6 @@ pub struct Core {
     poll_in_flight: bool,
     /// hub active seen on the previous poll (None = no baseline yet)
     baseline: Option<Option<i64>>,
-    /// status fetched since this instance became leader (stale otherwise)
-    fresh: bool,
-    pending_use: Option<(i64, f64)>,
-    use_in_flight: Option<i64>,
 }
 
 impl Core {
@@ -99,11 +92,7 @@ impl Core {
     fn set_leader(&mut self, was: bool) {
         if self.is_leader() && !was {
             self.baseline = None;
-            self.fresh = false;
             self.next_poll_at = self.now;
-        }
-        if !self.is_leader() {
-            self.pending_use = None;
         }
     }
 
@@ -112,7 +101,6 @@ impl Core {
         let was = self.is_leader();
         self.my_tab = pos;
         self.set_leader(was);
-        self.eval_focus();
     }
 
     /// TabUpdate: (position, name, active) of every tab.
@@ -122,7 +110,6 @@ impl Core {
         self.focused_pos = f.map(|t| t.0);
         self.focused = f.map(|t| t.1.clone());
         self.set_leader(was);
-        self.eval_focus();
     }
 
     /// Focused tab position queried on every tick (hidden instances get no
@@ -132,29 +119,6 @@ impl Core {
             let was = self.is_leader();
             self.focused_pos = Some(pos);
             self.set_leader(was);
-            self.eval_focus();
-        }
-    }
-
-    /// Queue a debounced `use` when the focused tab maps to a worktree that
-    /// is not the hub's active one.
-    fn eval_focus(&mut self) {
-        if !self.is_leader() || !self.fresh {
-            return;
-        }
-        let want = self
-            .focused
-            .as_deref()
-            .and_then(|f| self.tab_for(f))
-            .map(|t| t.worktree_id);
-        let active = self.status.as_ref().and_then(|s| s.active);
-        match want {
-            Some(id) if Some(id) != active && self.use_in_flight != Some(id) => {
-                if self.pending_use.map(|p| p.0) != Some(id) {
-                    self.pending_use = Some((id, self.now + DEBOUNCE_SECS));
-                }
-            }
-            _ => self.pending_use = None,
         }
     }
 
@@ -164,22 +128,6 @@ impl Core {
         let mut out = vec![];
         if !self.is_leader() {
             return out;
-        }
-        if let Some((id, due)) = self.pending_use {
-            if now >= due && self.use_in_flight.is_none() && !self.offline() {
-                if let Some(t) = self
-                    .status
-                    .as_ref()
-                    .and_then(|s| s.tabs.iter().find(|t| t.worktree_id == id))
-                {
-                    out.push(Action::PostUse {
-                        project: t.project.clone(),
-                        worktree_id: id,
-                    });
-                    self.use_in_flight = Some(id);
-                }
-                self.pending_use = None;
-            }
         }
         if now >= self.next_poll_at && !self.poll_in_flight {
             self.poll_in_flight = true;
@@ -200,14 +148,12 @@ impl Core {
             }
             Some(st) => {
                 self.failures = 0;
-                self.fresh = self.is_leader();
                 self.next_poll_at = self.now + POLL_SECS;
                 let active = st.active;
                 let changed = matches!(self.baseline, Some(prev) if prev != active);
                 self.status = Some(st);
                 self.baseline = Some(active);
-                let local_switch = self.pending_use.is_some() || self.use_in_flight.is_some();
-                if changed && !local_switch && self.is_leader() {
+                if changed && self.is_leader() {
                     if let Some(t) = self
                         .status
                         .as_ref()
@@ -215,29 +161,13 @@ impl Core {
                     {
                         if self.focused.as_deref() != Some(t.tab.as_str()) {
                             out.push(Action::GoToTab(t.tab.clone()));
-                            // the TabUpdate that follows maps to `active`: no post
                             self.focused = Some(t.tab.clone());
-                            return out;
                         }
                     }
                 }
-                self.eval_focus();
             }
         }
         out
-    }
-
-    /// Result of `POST use`. Never retried: the next tab switch will post again.
-    pub fn on_use(&mut self, id: i64, ok: bool) {
-        self.use_in_flight = None;
-        if ok {
-            if let Some(s) = self.status.as_mut() {
-                s.active = Some(id);
-            }
-            self.baseline = Some(Some(id));
-        }
-        // poll soon so the bar reflects it
-        self.next_poll_at = self.now;
     }
 }
 
@@ -415,7 +345,7 @@ mod tests {
     #[test]
     fn stale_status_of_new_leader_never_posts() {
         // instance in tab 0 holds an old status saying active=2; hub really
-        // has 1 already -> its first fresh poll shows no post is needed
+        // has 1 already -> its first fresh poll is only a baseline (no jump)
         let mut c = Core {
             status: Some(st(Some(2))),
             ..Default::default()
@@ -449,35 +379,28 @@ mod tests {
         assert!(!render_line(&c, 80).contains("offline"));
     }
 
+    /// Zellij is read-only toward the hub: focusing a worktree tab that is
+    /// not the hub's active one never emits anything but polls.
     #[test]
-    fn switching_tab_posts_use_once_debounced() {
-        let mut c = leader();
-        // instance in tab 0 is no longer leader once tab 1 is focused;
-        // simulate the tab-1 instance instead
+    fn switching_tab_never_changes_hub_active() {
         let mut d = Core::default();
         d.on_my_tab(Some(1));
-        d.status = c.status.clone();
         d.on_tabs(&tabs(1));
-        assert_eq!(d.on_tick(0.2), vec![Action::FetchStatus]);
-        assert!(d.on_status(Some(st(Some(1)))).is_empty(), "baseline only");
-        assert!(d.on_tick(0.5).is_empty(), "debounced");
-        assert_eq!(
-            d.on_tick(1.3),
-            vec![Action::PostUse {
-                project: "p".into(),
-                worktree_id: 2
-            }]
+        let mut all = d.on_tick(0.0);
+        all.extend(d.on_status(Some(st(Some(1)))));
+        for t in 1..30 {
+            let a = d.on_tick(t as f64);
+            if a.contains(&Action::FetchStatus) {
+                all.extend(a);
+                all.extend(d.on_status(Some(st(Some(1)))));
+            }
+        }
+        assert!(
+            all.iter().all(|a| *a == Action::FetchStatus),
+            "only polls: {all:?}"
         );
-        // a stale poll (still 1) during the POST must not yank us back
-        d.poll_in_flight = true;
-        assert!(d.on_status(Some(st(Some(1)))).is_empty());
-        d.on_use(2, true);
-        assert!(d.on_tick(1.4).contains(&Action::FetchStatus));
-        assert!(d.on_status(Some(st(Some(2)))).is_empty());
-        assert!(d.on_tick(3.0).is_empty());
-        // tab 0 instance: unaffected
-        c.on_tabs(&tabs(1));
-        assert!(c.on_tick(50.0).is_empty());
+        // bar: focused tab b shown as not-active (○)
+        assert!(render_line(&d, 200).contains("○ b"));
     }
 
     #[test]
@@ -500,7 +423,7 @@ mod tests {
             vec![Action::GoToTab("b".into())]
         );
         // Zellij focuses tab b: this instance (tab 0) stops leading, and the
-        // tab-1 instance sees focused==active -> nothing to post
+        // tab-1 instance only polls
         c.on_tabs(&tabs(1));
         assert!(c.on_tick(6.0).is_empty());
         let mut d = Core::default();
@@ -547,7 +470,7 @@ mod tests {
         let mut s = st(None);
         s.tabs.clear();
         assert!(c.on_status(Some(s)).is_empty());
-        assert!(c.on_tick(3.0).is_empty(), "plain tab never posts");
+        assert!(c.on_tick(3.0).is_empty(), "plain tab: nothing but polls");
         let l = render_line(&c, 200);
         assert!(
             l.contains("p") && l.contains("Alt+p abre un worktree") && l.contains("Alt+t tab"),

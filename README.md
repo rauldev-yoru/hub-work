@@ -270,15 +270,25 @@ modos Ctrl siguen igual (`zellij/config-hwz.kdl`, añadido al final de `~/.confi
 | Alt+flechas | mover foco (izq/der saltan de pestaña en el borde; del preset) |
 | Alt+p | selector del hub (reemplaza `TogglePaneInGroup` del preset) |
 
-Alt+p = `zellij/hwz-pick` en un panel flotante: `GET /api/zellij/picker` (todos los proyectos,
-el activo primero, con lado, estado git y última validación) → `fzf` → Enter enfoca la pestaña
+Alt+p = `zellij/hwz-pick` en un panel flotante: `GET /api/projects` + `GET /api/projects/{p}/worktrees`
+por proyecto (TODOS los worktrees, gestionados y no gestionados marcados `externo`; orden: activo
+del hub, luego gestionados, luego externos; con lado, estado git y última validación) → `fzf` →
+Enter enfoca la pestaña
 si ya está abierta o crea una con el layout del worktree (`zellij action new-tab --layout`);
 los worktrees del server entran por `ssh -t homelab`. Se eligió script + fzf en vez de un modo
 nuevo del plugin wasm: búsqueda difusa gratis, sin UI ni manejo de teclas en wasm, y usa las
 mismas acciones CLI de Zellij que se pueden probar headless. Requiere curl, jq y fzf en WSL.
-Solo las pestañas de worktree sincronizan con el hub (`POST use`); las normales nunca postean.
+**Zellij es de solo lectura respecto al worktree activo del hub**: ni cambiar de pestaña ni
+Alt+p hacen `POST use`. El activo solo lo cambian el hub (web/API), `hw use` o el agente
+(`hw_use`); Zellij solo lo sigue (enfoca su pestaña) y lo muestra en la barra.
 
-Instalación WSL: `zellij-hub.wasm` → `~/.config/zellij/plugins/`, `hwz-pick` y `hwz-close-tab` →
+`hwz` (`zellij/hwz` → `~/.local/bin/hwz`) siempre arranca limpio: si la sesión `hub` está viva
+(adjunta en otro lado o desacoplada) se adjunta a ella; si está `EXITED` (resucitable desde la
+caché de serialización) la borra con `zellij delete-session --force hub` y crea una nueva con el
+layout base. No se desactiva `session_serialization` globalmente (afectaría a otras sesiones);
+si se quisiera, la opción de 0.46.1 es `session_serialization false` en `config.kdl`.
+
+Instalación WSL: `zellij-hub.wasm` → `~/.config/zellij/plugins/`, `hwz`, `hwz-pick` y `hwz-close-tab` →
 `~/.local/bin/`, `config-hwz.kdl` al final de `config.kdl`, `hwz-refresh` baja el layout base.
 Test headless: `zellij/e2e/e2e-wsl.sh` (tmux + XDG aislados + hub simulado).
 
@@ -291,11 +301,10 @@ enfocada (`●` = es el activo del hub, `○` = no). Pestañas normales muestran
 - Solo la instancia de la pestaña enfocada consulta el hub (una por pestaña ≠ N pollers):
   `GET /api/zellij/status` cada 5 s (solo DB + /proc en el hub, sin git ni ssh).
 - Fallo → backoff exponencial 10/20/40/60 s y un discreto `hub offline`; sin reintentos en ráfaga.
-- Zellij → hub: enfocar una pestaña de worktree hace `POST /api/projects/{p}/use` (con
-  `X-Hub-Action: 1`) tras 1 s de debounce; un fallo no se reintenta.
-- Hub → Zellij: cuando el activo del hub *cambia* (`hw use`, web, agente) salta a su pestaña.
-  Sin bucles: no salta con un cambio local pendiente/en vuelo, el primer poll de una instancia
-  es solo línea base, y la pestaña a la que salta ya coincide con el activo (no re-postea).
+- Zellij → hub: nada. Enfocar una pestaña nunca cambia el activo del hub (solo lectura; `○`
+  en la barra = esa pestaña no es el activo).
+- Hub → Zellij: cuando el activo del hub *cambia* (`hw use`, web, agente) y hay una pestaña
+  abierta de ese worktree, salta a ella. El primer poll de una instancia es solo línea base.
 
 Build (en el server):
 
@@ -316,8 +325,12 @@ curl -s https://homelab.tail108b7d.ts.net:8796/api/zellij/layout > ~/.config/zel
 zellij --layout hub          # o: zellij -s hub --new-session-with-layout ~/.config/zellij/layouts/hub.kdl
 ```
 
-La primera vez el plugin pide permisos (ReadApplicationState, ChangeApplicationState,
-WebAccess): enfocar la barra y pulsar `y`; Zellij los recuerda. Para regenerar tras crear o
+La primera vez el plugin pide permisos (ReadApplicationState: pestañas/paneles;
+ChangeApplicationState: `go_to_tab_name`/`set_selectable`; WebAccess: solo `GET status`):
+enfocar la barra y pulsar `y`; Zellij los recuerda. Recargar el wasm en una sesión viva sin
+cerrarla (verificado en 0.46.1, recarga en sitio sin duplicar paneles):
+`zellij action start-or-reload-plugin -c hub_url=https://homelab.tail108b7d.ts.net:8796 file:$HOME/.config/zellij/plugins/zellij-hub.wasm`
+(la `-c` debe coincidir con la config del layout). Alternativa: salir (Ctrl+q) y `hwz`. Para regenerar tras crear o
 borrar worktrees: vuelve a bajar `hub.kdl` (o `zellij action new-tab --layout wt.kdl` para
 añadir solo uno). Para usar el plugin en layouts propios:
 

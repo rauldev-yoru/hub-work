@@ -14,6 +14,18 @@ class H(http.server.BaseHTTPRequestHandler):
         elif self.path=="/api/zellij/picker":
             self.send(200,[{"project":"yape","worktree_id":19,"side":"server","branch":TAB,"tab":TAB,"health":"clean","validation":"ok","active":st["active"]==19,"dev_running":False},
                            {"project":"yomeru","worktree_id":21,"side":"server","branch":"feat/x","tab":"feat/x","health":"dirty","validation":None,"active":False,"dev_running":False}])
+        elif self.path=="/api/projects":
+            self.send(200,[{"name":"yomeru","active":False},{"name":"yape","active":True}])
+        elif self.path=="/api/projects/yape/worktrees":
+            self.send(200,{"worktrees":[
+              {"id":4,"project":"yape","managed":True,"branch":None,"side":"wsl","health":"dirty","active":False,"report":None,"dev_running":False},
+              {"id":8,"project":"yape","managed":False,"branch":"rh/fix/csp-theme-script-hash","side":"wsl","health":"dirty","active":False,"report":None,"dev_running":False},
+              {"id":19,"project":"yape","managed":True,"branch":TAB,"side":"server","health":"clean","active":st["active"]==19,"report":{"status":"ok"},"dev_running":False}]})
+        elif self.path=="/api/projects/yomeru/worktrees":
+            self.send(200,{"worktrees":[{"id":21,"project":"yomeru","managed":True,"branch":"feat/x","side":"server","health":"dirty","active":False,"report":None,"dev_running":False}]})
+        elif self.path.startswith("/__set_active/"):
+            # test hook (not a hub API): simulate `hw use` / web changing the active worktree
+            v=self.path.rsplit("/",1)[1]; st["active"]=None if v=="none" else int(v); self.send(200,st)
         elif self.path.startswith("/api/projects/yape/worktrees/19/layout"):
             self.send(200,LAYOUT,"text/plain")
         else: self.send(404,{"error":"nope"})

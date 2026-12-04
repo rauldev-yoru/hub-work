@@ -77,6 +77,10 @@ CREATE TABLE IF NOT EXISTS changesets (
   promoted_to INTEGER
 );
 CREATE INDEX IF NOT EXISTS changesets_wt ON changesets(worktree_id, id);
+CREATE TABLE IF NOT EXISTS id_seq (
+  name TEXT PRIMARY KEY,
+  hwm INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS base_updates (
   id INTEGER PRIMARY KEY,
   project TEXT NOT NULL,
@@ -243,7 +247,49 @@ impl State {
                 }
             }
         }
-        Ok(Self { conn })
+        let s = Self { conn };
+        s.detach_stale_refs()?;
+        Ok(s)
+    }
+
+    /// Worktree ids used to be reused (SQLite rowid = max+1 after deleting the
+    /// newest row), so history rows of a removed worktree leaked into a new one
+    /// with the same id. Rows older than their worktree's creation belong to a
+    /// previous owner of the id: detach them (worktree_id := -id) without
+    /// deleting anything (patch files stay on disk).
+    fn detach_stale_refs(&self) -> Result<usize> {
+        let mut n = 0;
+        for (table, ts) in [
+            ("changesets", "created_at"),
+            ("reports", "started_at"),
+            ("activities", "started_at"),
+        ] {
+            n += self.conn.execute(
+                &format!(
+                    "UPDATE {table} SET worktree_id = -worktree_id WHERE worktree_id > 0 AND {ts} <
+                       (SELECT w.created_at FROM worktrees w WHERE w.id = {table}.worktree_id)"
+                ),
+                [],
+            )?;
+        }
+        Ok(n)
+    }
+
+    /// Next worktree id: never reuses an id seen before (high-water mark over
+    /// worktrees and every table that references them).
+    fn next_worktree_id(&self) -> Result<i64> {
+        let max: i64 = self.conn.query_row(
+            "SELECT MAX(m) FROM (
+               SELECT COALESCE(MAX(id),0) m FROM worktrees
+               UNION ALL SELECT COALESCE(MAX(ABS(worktree_id)),0) FROM reports
+               UNION ALL SELECT COALESCE(MAX(ABS(worktree_id)),0) FROM activities
+               UNION ALL SELECT COALESCE(MAX(ABS(worktree_id)),0) FROM changesets
+               UNION ALL SELECT COALESCE(MAX(promoted_to),0) FROM changesets
+               UNION ALL SELECT COALESCE(MAX(hwm),0) FROM id_seq WHERE name='worktrees')",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(max + 1)
     }
 
     pub fn list(&self, project: &str) -> Result<Vec<Worktree>> {
@@ -275,9 +321,10 @@ impl State {
     }
 
     pub fn insert(&self, w: NewWt) -> Result<i64> {
+        let id = self.next_worktree_id()?;
         self.conn.execute(
-            "INSERT INTO worktrees (project, side, branch, path, origin, port, managed, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO worktrees (id, project, side, branch, path, origin, port, managed, created_at)
+             VALUES (?9, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 w.project,
                 w.side.as_str(),
@@ -286,10 +333,16 @@ impl State {
                 w.origin.as_str(),
                 w.port.map(|p| p as i64),
                 w.managed as i64,
-                now()
+                now(),
+                id
             ],
         )?;
-        Ok(self.conn.last_insert_rowid())
+        self.conn.execute(
+            "INSERT INTO id_seq (name, hwm) VALUES ('worktrees', ?1)
+             ON CONFLICT(name) DO UPDATE SET hwm = MAX(hwm, excluded.hwm)",
+            [id],
+        )?;
+        Ok(id)
     }
 
     pub fn update_branch(&self, id: i64, branch: Option<&str>) -> Result<()> {
@@ -370,7 +423,9 @@ impl State {
         let r = self
             .conn
             .query_row(
-                "SELECT * FROM reports WHERE worktree_id=?1 ORDER BY id DESC LIMIT 1",
+                "SELECT * FROM reports r WHERE worktree_id=?1 AND started_at >=
+                   COALESCE((SELECT created_at FROM worktrees w WHERE w.id = r.worktree_id), 0)
+                 ORDER BY id DESC LIMIT 1",
                 [worktree_id],
                 report_row,
             )
@@ -615,7 +670,9 @@ impl State {
         Ok(self
             .conn
             .query_row(
-                "SELECT * FROM changesets WHERE worktree_id = ?1 ORDER BY id DESC LIMIT 1",
+                "SELECT * FROM changesets c WHERE worktree_id = ?1 AND created_at >=
+                   COALESCE((SELECT created_at FROM worktrees w WHERE w.id = c.worktree_id), 0)
+                 ORDER BY id DESC LIMIT 1",
                 [worktree_id],
                 changeset_row,
             )
@@ -1012,6 +1069,51 @@ mod tests {
         assert!(s.changesets_prunable(100, 30 * 86400).unwrap().is_empty());
         s.changeset_delete(gone[0]).unwrap();
         assert!(s.changeset(gone[0]).unwrap().is_none());
+    }
+
+    #[test]
+    fn worktree_ids_are_never_reused_and_history_does_not_leak() {
+        let s = State::memory().unwrap();
+        let a = s.insert(nw("/a", true, None)).unwrap();
+        let b = s.insert(nw("/b", true, None)).unwrap();
+        s.report_start(b, Some("h")).unwrap();
+        cs(&s, b);
+        s.delete(b).unwrap();
+        let c = s.insert(nw("/b", true, None)).unwrap();
+        assert!(c > b && c > a, "id {c} reused (old {b})");
+        assert!(s.last_changeset(c).unwrap().is_none());
+        assert!(s.last_report(c).unwrap().is_none());
+        // even with no refs left, the high-water mark prevents reuse
+        s.delete(c).unwrap();
+        assert!(s.insert(nw("/b", true, None)).unwrap() > c);
+    }
+
+    #[test]
+    fn legacy_reused_id_history_is_detached() {
+        let s = State::memory().unwrap();
+        let w = s.insert(nw("/w", true, None)).unwrap();
+        // simulate rows of a previous owner of the same id (legacy DB)
+        let old = cs(&s, w);
+        s.conn
+            .execute(
+                "UPDATE changesets SET created_at = created_at - 86400 WHERE id=?1",
+                [old],
+            )
+            .unwrap();
+        let r = s.report_start(w, None).unwrap();
+        s.conn
+            .execute(
+                "UPDATE reports SET started_at = started_at - 86400 WHERE id=?1",
+                [r],
+            )
+            .unwrap();
+        assert!(s.last_changeset(w).unwrap().is_none(), "filter hides stale");
+        assert!(s.last_report(w).unwrap().is_none());
+        assert_eq!(s.detach_stale_refs().unwrap(), 2);
+        assert_eq!(s.changeset(old).unwrap().unwrap().worktree_id, -w);
+        assert_eq!(s.changeset(old).unwrap().unwrap().patch_path, "/p");
+        let new = cs(&s, w);
+        assert_eq!(s.last_changeset(w).unwrap().unwrap().id, new);
     }
 
     #[test]

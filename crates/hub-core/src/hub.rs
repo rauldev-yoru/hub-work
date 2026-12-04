@@ -2107,6 +2107,27 @@ mod tests {
     }
 
     #[test]
+    fn removed_worktree_change_set_never_leaks_into_a_new_one() {
+        let x = px();
+        let a = cron_change(&x, "rh/deps/old-sim");
+        let old = x.hub.capture(None, &a.id.to_string()).unwrap();
+        x.hub.rm(None, &a.id.to_string(), true, true).unwrap();
+        let b = cron_change(&x, "rh/deps/new-cron");
+        assert_ne!(b.id, a.id, "worktree id reused");
+        assert!(x.hub.changeset(None, &b.id.to_string()).unwrap().is_none());
+        let l = x.hub.ls(None).unwrap();
+        let e = l.worktrees.iter().find(|e| e.wt.id == b.id).unwrap();
+        assert!(e.changeset.is_none() && e.report.is_none());
+        let new = x.hub.capture(None, &b.id.to_string()).unwrap();
+        let shown = x.hub.changeset(None, &b.id.to_string()).unwrap().unwrap();
+        assert_eq!(
+            (shown.id, shown.branch.as_deref()),
+            (new.id, Some("rh/deps/new-cron"))
+        );
+        assert!(Path::new(&old.patch_path).exists(), "old patch kept");
+    }
+
+    #[test]
     fn sync_adopts_foreign_and_ls_reports() {
         let f = fx(5);
         let foreign = f.repo.parent().unwrap().join("foreign");

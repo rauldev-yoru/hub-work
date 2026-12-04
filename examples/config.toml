@@ -35,6 +35,9 @@ limits = { memory_high = "6G", memory_max = "8G", slice_memory_max = "10G" }
 contain_external = false
 # "Actualizar main" (web, human-only): GitHub over ssh with a passphrase key → persistent agent
 agent_socket = "/run/user/1000/ssh-agent.socket"
+# GitHub key = first IdentityFile of `ssh -G <github_host>` (default: origin host, else github.com);
+# or pin it with ssh_key = "~/.ssh/id_rsa". Status counts ONLY this key's fingerprint.
+# github_host = "github.com"
 
 # read-only clone: push URL DISABLED + pre-commit hook exit 1
 # per side: gitignored env files copied from the main checkout, and post_create hooks

@@ -125,13 +125,19 @@ web; sin CORS una página ajena no puede) → `{status: updated|up_to_date|needs
   merge commits ni resolución de conflictos. Errores en español con el stderr de git (divergido,
   cambios, auth, red, PC apagado).
 - Server: auth git vía `server_prelude`. WSL: `agent_socket` (ssh-agent persistente) y opcional
-  `ssh_key` (default: primer `IdentityFile` existente de `ssh -G <host de origin>`). Si el agente no
-  tiene identidad, la web pide la passphrase (input password); se envía una vez y hub-server corre
+  `ssh_key` (default: primer `IdentityFile` existente de `ssh -G <github_host>`; `github_host` opcional,
+  default = host de `origin`, si no `github.com`). "Llave cargada" significa que la **huella de esa llave**
+  (`ssh-keygen -lf <llave>.pub`) aparece en `ssh-add -l`: otras llaves del agente (p. ej. la de homelab que
+  añade `AddKeysToAgent`) no cuentan y se muestran solo como info. Si falta, la web pide la passphrase (input password); se envía una vez y hub-server corre
   `ssh-add -t 7200` con un `SSH_ASKPASS` temporal que **no contiene el secreto** (lo lee de la env
   `HUB_PP` heredada) y responde una sola vez (passphrase errónea → falla, no bucle). La passphrase
   viaja solo por el **stdin** del script (no en argv/ps), nunca a disco, logs, DB, actividad ni
   mensajes (se enmascara por si acaso) y se pone a cero en memoria al terminar.
 - No es herramienta del plugin ni comando de agentes: actualizar main en WSL es decisión de Raul.
+- Preflight git (WSL: "Actualizar main", "Promover a WSL", estado de firma): `git config --list` + un
+  `git apply --stat` de un parche de una línea (carga la config de merge sin tocar nada). Detecta
+  config ilegible **y valores que la versión de git no soporta** (`merge.conflictStyle=zdiff3` con git
+  2.34 pasa `config --list` pero rompe apply/merge/checkout) → error claro en español (exit 94).
 
 
 ## "Desbloquear firma" (acción humana, solo web)
@@ -149,7 +155,8 @@ Chip global **Firma: 1h 42m** (cabecera, junto a actividad; verde, ámbar < 15 m
   ("Passphrase incorrecta…"). No es tool del plugin ni comando del CLI.
 - `GET /api/wsl/unlock`: un solo `ssh wsl-pc` (~250 ms), caché 10 s (30 s si offline, single-flight, sin
   reintentos). Estado real = `KEYINFO --list` (flag cached de los keygrips con capacidad de firma) y
-  `ssh-add -l`; tiempo restante = marca registrada en WSL `~/.local/state/hub-work/unlock.json`
+  `ssh-add -l` (fila **SSH GitHub**: cargada solo si la huella de la llave de GitHub está en el agente;
+  la respuesta incluye `ssh_key`, `ssh_fingerprint`, `ssh_other_keys`); tiempo restante = marca registrada en WSL `~/.local/state/hub-work/unlock.json`
   (`{gpg_at,gpg_ttl,gpg_source,ssh_at,ssh_ttl,ssh_source}`), escrita por el hub (también al cargar la llave
   en "Actualizar main") y por la terminal vía `scripts/hub-unlock-record` (instalado en WSL `~/.local/bin`).
   Cached sin marca vigente → "desbloqueada (tiempo desconocido)"; marca vigente pero no cached → bloqueada.

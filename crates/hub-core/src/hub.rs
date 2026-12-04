@@ -908,7 +908,7 @@ impl PromoteJob {
         let base = q(&format!("{}^{{commit}}", cs.base));
         let main = q(&format!("refs/heads/{PROMOTE_BASE}"));
         let pre = format!(
-            "r={r}; root=$(mkdir -p {root} && cd {root} && pwd) || exit 3; echo root=$root; \
+            "r={r}; {pf}root=$(mkdir -p {root} && cd {root} && pwd) || exit 3; echo root=$root; \
              echo path_exists=$([ -e \"$root/{dir}\" ] && echo 1 || echo 0); \
              echo branch_exists=$(git -C \"$r\" show-ref --verify --quiet {local} && echo 1 || echo 0); \
              echo main=$(git -C \"$r\" rev-parse -q --verify {main}); \
@@ -918,9 +918,15 @@ impl PromoteJob {
             dir = sanitize(branch),
             local = q(&format!("refs/heads/{branch}")),
             cb = q(&cs.base),
+            pf = crate::base::git_preflight("\"$r\""),
         );
         let out = match ex.sh(&pre) {
             Ok(o) if o.ok() => o.stdout,
+            Ok(o) if o.code == crate::base::GIT_CONFIG_BROKEN => bail!(
+                "{}",
+                crate::base::git_preflight_error(&o.stdout)
+                    .unwrap_or_else(|| crate::base::git_config_message(&o.stderr))
+            ),
             Ok(o) => bail!("wsl preflight failed ({}): {}", o.code, o.stderr.trim()),
             Err(e @ ExecError::Offline(_)) => {
                 bail!("WSL offline ({e}): enciende la PC y reintenta 'Promover a WSL'")

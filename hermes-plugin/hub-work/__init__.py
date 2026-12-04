@@ -133,20 +133,30 @@ def unlock_context_text(st: dict | None, now: float | None = None) -> str | None
         return f"[hub-work] Firma WSL: PC offline{stale}."
     g = st.get("gpg") or {}
     state = g.get("state")
+    text = None
     if state == "unlocked" and g.get("remaining_s") is not None:
         left = g["remaining_s"] - age
         if left <= 0:
             state = "locked"
         else:
             bound = "" if g.get("exact", True) else " como máximo"
-            return (f"[hub-work] Firma WSL: desbloqueada ({_fmt_min(left)}{bound} restantes){stale} — "
+            text = (f"[hub-work] Firma WSL: desbloqueada ({_fmt_min(left)}{bound} restantes){stale} — "
                     f"commits firmados en WSL posibles.")
-    if state == "unknown":
-        return f"[hub-work] Firma WSL: desbloqueada (tiempo desconocido){stale} — commits firmados en WSL posibles."
-    if state == "locked":
-        return (f"[hub-work] Firma WSL: bloqueada{stale} — un commit firmado en WSL fallará; pide a Raul "
+    if text is None and state == "unknown":
+        text = f"[hub-work] Firma WSL: desbloqueada (tiempo desconocido){stale} — commits firmados en WSL posibles."
+    if text is None and state == "locked":
+        text = (f"[hub-work] Firma WSL: bloqueada{stale} — un commit firmado en WSL fallará; pide a Raul "
                 f"'Desbloquear firma' en el hub (no hay tool para desbloquear).")
-    return None
+    if text is None:
+        return None
+    sh = st.get("ssh")
+    if sh:
+        if sh.get("state") == "locked":
+            text += (" SSH GitHub: no cargada — push/fetch por ssh en WSL fallará (Permission denied); "
+                     "pide a Raul cargarla en el hub.")
+        else:
+            text += " SSH GitHub: cargada."
+    return text
 
 
 def read_unlock() -> dict | None:

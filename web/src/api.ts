@@ -103,8 +103,12 @@ export interface UnlockStatus {
   checked_at: number;
   key: string | null;
   gpg: LockState | null;
-  /** null: no ssh-agent configured for WSL */
+  /** "SSH GitHub": the GitHub key's fingerprint is in the agent. null: no ssh-agent configured for WSL */
   ssh: LockState | null;
+  ssh_key?: string | null;
+  ssh_fingerprint?: string | null;
+  /** other identities in the agent (info only) */
+  ssh_other_keys: string[];
   default_cache_ttl: number | null;
   max_cache_ttl: number | null;
   rule: string | null;

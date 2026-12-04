@@ -114,20 +114,21 @@ export function UnlockChip({ className }: { className?: string }) {
   );
 }
 
-function StateLine({ name, s, at, now }: { name: string; s: LockState | null | undefined; at: number; now: number }) {
+function StateLine({ name, s, at, now, ssh }: { name: string; s: LockState | null | undefined; at: number; now: number; ssh?: boolean }) {
   if (!s) return null;
   const l = left(s, at, now);
+  const [on, off] = ssh ? ["cargada", "no cargada"] : ["desbloqueada", "bloqueada"];
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <span className="w-12 text-muted">{name}</span>
+      <span className="w-24 text-muted">{name}</span>
       {l != null && l > 0 ? (
         <Badge tone={l < 15 * 60 ? "warn" : "ok"} dot className="tabular-nums">
-          desbloqueada · {s.exact ? "" : "≤ "}{fmtLeft(l)}
+          {on} · {s.exact ? "" : "≤ "}{fmtLeft(l)}
         </Badge>
       ) : s.state === "unknown" ? (
-        <Badge tone="ok">desbloqueada (tiempo desconocido)</Badge>
+        <Badge tone="ok">{on} (tiempo desconocido)</Badge>
       ) : (
-        <Badge>bloqueada</Badge>
+        <Badge>{off}</Badge>
       )}
       {s.source && l != null && <span className="text-xs text-muted">desde {s.source === "hub" ? "el hub" : "la terminal"}</span>}
     </div>
@@ -149,7 +150,7 @@ export function UnlockBar() {
       ) : (
         <div className="grid min-w-0 flex-1 gap-1">
           <StateLine name="GPG" s={s.data.gpg} at={s.at} now={now} />
-          <StateLine name="SSH" s={s.data.ssh} at={s.at} now={now} />
+          <StateLine name="SSH GitHub" ssh s={s.data.ssh} at={s.at} now={now} />
         </div>
       )}
       <Button className="ml-auto" onClick={() => setOpen(true)} disabled={s.data.offline}>
@@ -231,7 +232,16 @@ export function UnlockSheet({ open, onClose }: { open: boolean; onClose: () => v
         {d && !d.offline && (
           <div className="grid gap-1.5 rounded-xl border border-line p-3">
             <StateLine name="GPG" s={d.gpg} at={s.at} now={now} />
-            <StateLine name="SSH" s={d.ssh} at={s.at} now={now} />
+            <StateLine name="SSH GitHub" ssh s={d.ssh} at={s.at} now={now} />
+            {d.ssh && d.ssh_key && (
+              <span className="text-xs text-muted">
+                llave GitHub <span className="font-mono">{d.ssh_key}</span>
+                {d.ssh_fingerprint && <span className="font-mono"> · {d.ssh_fingerprint}</span>}
+              </span>
+            )}
+            {d.ssh && d.ssh_other_keys.length > 0 && (
+              <span className="text-xs text-muted">otras llaves en el agente (no sirven para GitHub): {d.ssh_other_keys.join(", ")}</span>
+            )}
             {d.key && <span className="text-xs text-muted">llave <span className="font-mono">{d.key}</span> · {d.rule}</span>}
           </div>
         )}
@@ -243,7 +253,7 @@ export function UnlockSheet({ open, onClose }: { open: boolean; onClose: () => v
         {!done && (
           <form onSubmit={(e) => { e.preventDefault(); if (hasPass) go(); }} className="grid gap-3 rounded-xl border border-accent/40 bg-accent/8 p-3">
             <label className="grid gap-2">
-              <span className="flex items-center gap-2 font-medium"><KeyRound className="size-4 text-accent-soft" /> {gpgOpen && sshLocked ? "Passphrase de tu llave SSH" : "Passphrase de tu llave GPG de firma"}</span>
+              <span className="flex items-center gap-2 font-medium"><KeyRound className="size-4 text-accent-soft" /> {gpgOpen && sshLocked ? "Passphrase de tu llave SSH de GitHub" : "Passphrase de tu llave GPG de firma"}</span>
               <input
                 ref={pass}
                 type="password"
@@ -261,7 +271,7 @@ export function UnlockSheet({ open, onClose }: { open: boolean; onClose: () => v
               <>
                 <label className="flex min-h-11 items-center gap-3">
                   <input type="checkbox" checked={ssh} onChange={(e) => setSsh(e.target.checked)} className="size-5 accent-[var(--color-accent)]" />
-                  <span>También cargar la llave SSH (el ssh-agent no tiene ninguna) por 2 h</span>
+                  <span>También cargar la llave SSH de GitHub (no está en el ssh-agent) por 2 h</span>
                 </label>
                 {ssh && !gpgOpen && (
                   <input

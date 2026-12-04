@@ -216,6 +216,11 @@ pub struct SideCfg {
     /// key loaded into that agent (default: first IdentityFile of `ssh -G <origin host>`)
     #[serde(default)]
     pub ssh_key: Option<String>,
+    /// ssh host whose identity is the GitHub key (`ssh -G <host>`; default:
+    /// host of `origin`, else github.com). Status reports "SSH GitHub" loaded
+    /// only when THIS key's fingerprint is in the agent.
+    #[serde(default)]
+    pub github_host: Option<String>,
     /// tests watch command for the Zellij layout's "tests" pane (pane starts suspended)
     #[serde(default)]
     pub watch_cmd: Option<String>,

@@ -21,7 +21,9 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-use crate::base::{ssh_add_script, Secret, AGENT_TTL};
+use crate::base::{
+    git_preflight_error, key_probe_script, ssh_add_script, KeyProbe, Secret, AGENT_TTL,
+};
 use crate::exec::{qp, Exec, ExecError};
 use crate::hub::Hub;
 use crate::model::Side;
@@ -128,7 +130,8 @@ pub fn compute_gpg(
     }
 }
 
-/// ssh: `loaded` = `ssh-add -l` lists an identity; the record gives `-t`.
+/// ssh: `loaded` = the GitHub key's fingerprint is in `ssh-add -l` (any
+/// other identity does not count); the record gives `-t`.
 pub fn compute_ssh(now: i64, loaded: bool, rec: Option<&UnlockRecord>) -> LockState {
     if !loaded {
         return LockState::locked();
@@ -197,8 +200,14 @@ pub struct UnlockStatus {
     pub checked_at: i64,
     pub key: Option<String>,
     pub gpg: Option<LockState>,
-    /// None: no ssh-agent configured for WSL
+    /// "SSH GitHub": None = no ssh-agent configured for WSL
     pub ssh: Option<LockState>,
+    /// GitHub key file checked (WSL path)
+    pub ssh_key: Option<String>,
+    /// its fingerprint
+    pub ssh_fingerprint: Option<String>,
+    /// other identities in the agent (info only; they do not count)
+    pub ssh_other_keys: Vec<String>,
     pub default_cache_ttl: Option<i64>,
     pub max_cache_ttl: Option<i64>,
     /// human description of the expiry rule applied
@@ -214,6 +223,9 @@ impl UnlockStatus {
             key: None,
             gpg: None,
             ssh: None,
+            ssh_key: None,
+            ssh_fingerprint: None,
+            ssh_other_keys: vec![],
             default_cache_ttl: None,
             max_cache_ttl: None,
             rule: None,
@@ -256,7 +268,9 @@ pub fn parse_status(out: &str, has_agent: bool) -> UnlockStatus {
         format!("expira como máximo {m} s después del desbloqueo (max-cache-ttl), antes si pasa {d} s sin uso (default-cache-ttl)")
     });
     let rec = val("rec").and_then(parse_record);
-    if s.key.is_none() {
+    if let Some(e) = git_preflight_error(out) {
+        s.error = Some(e);
+    } else if s.key.is_none() {
         s.error = Some("git no tiene user.signingkey en WSL".into());
     } else if grips.is_empty() {
         s.error = Some("no se encontró la llave secreta de firma en el keyring de WSL".into());
@@ -264,7 +278,11 @@ pub fn parse_status(out: &str, has_agent: bool) -> UnlockStatus {
     let cached = keyinfo_cached(&ki, &grips).unwrap_or(false);
     s.gpg = Some(compute_gpg(wnow, cached, rec.as_ref(), d, m));
     if has_agent {
-        s.ssh = Some(compute_ssh(wnow, val("ssh") == Some("0"), rec.as_ref()));
+        let kp = KeyProbe::parse(out);
+        s.ssh = Some(compute_ssh(wnow, kp.key_loaded(), rec.as_ref()));
+        s.ssh_other_keys = kp.others();
+        s.ssh_key = kp.key;
+        s.ssh_fingerprint = kp.fingerprint;
     }
     s
 }
@@ -275,19 +293,26 @@ const PRELUDE: &str = "export LC_ALL=C; gpgconf --launch gpg-agent </dev/null >/
        | awk -F: '$1==\"sec\"||$1==\"ssb\"{s=($12 ~ /s/)} $1==\"grp\"&&s{print $10}'; }; ";
 
 /// One round-trip status probe of the WSL signing caches.
-pub fn status_script(agent_socket: Option<&str>) -> String {
+pub fn status_script(
+    agent_socket: Option<&str>,
+    ssh_key: Option<&str>,
+    github_host: Option<&str>,
+    repo: Option<&str>,
+) -> String {
+    let r = repo.map(qp).unwrap_or_else(|| "\"$HOME\"".into());
     let ssh = match agent_socket {
-        Some(sock) => format!(
-            "SSH_AUTH_SOCK={} ssh-add -l >/dev/null 2>&1 </dev/null; echo ssh=$?; ",
-            qp(sock)
-        ),
+        Some(sock) => key_probe_script(sock, ssh_key, github_host),
         None => String::new(),
     };
     format!(
-        "{PRELUDE}echo key=$k; echo now=$(date +%s); grips | sed 's/^/grip=/'; \
+        "r={r}; {pf}{PRELUDE}echo key=$k; echo now=$(date +%s); grips | sed 's/^/grip=/'; \
          gpg-connect-agent 'KEYINFO --list' /bye </dev/null 2>/dev/null | sed 's/^/ki=/'; \
          gpgconf --list-options gpg-agent 2>/dev/null </dev/null | grep -E '^(default|max)-cache-ttl:' | sed 's/^/ttl=/'; \
-         {ssh}f=\"${{HUB_UNLOCK_STATE:-{RECORD_PATH}}}\"; [ -f \"$f\" ] && echo \"rec=$(tr -d '\\n' < \"$f\")\"; true"
+         {ssh}f=\"${{HUB_UNLOCK_STATE:-{RECORD_PATH}}}\"; [ -f \"$f\" ] && echo \"rec=$(tr -d '\\n' < \"$f\")\"; true",
+        pf = crate::base::git_preflight("\"$r\"").replace(
+            &format!("exit {}", crate::base::GIT_CONFIG_BROKEN),
+            "true"
+        )
     )
 }
 
@@ -314,6 +339,7 @@ pub struct UnlockJob {
     exec: Box<dyn Exec>,
     agent_socket: Option<String>,
     ssh_key: Option<String>,
+    github_host: Option<String>,
     repo: Option<String>,
 }
 
@@ -334,7 +360,12 @@ fn zero(v: &mut [u8]) {
 
 impl UnlockJob {
     pub fn status(&self) -> UnlockStatus {
-        match self.exec.sh(&status_script(self.agent_socket.as_deref())) {
+        match self.exec.sh(&status_script(
+            self.agent_socket.as_deref(),
+            self.ssh_key.as_deref(),
+            self.github_host.as_deref(),
+            self.repo.as_deref(),
+        )) {
             Ok(o) => parse_status(&o.stdout, self.agent_socket.is_some()),
             Err(ExecError::Offline(_)) => UnlockStatus {
                 offline: true,
@@ -399,7 +430,9 @@ impl UnlockJob {
         }
         if let (Some(sp), Some(sock)) = (ssh_pass, &self.agent_socket) {
             if st.ssh.as_ref().map(|s| s.state) != Some("locked") {
-                msgs.push("La llave SSH ya estaba cargada en el ssh-agent: no se tocó.".into());
+                msgs.push(
+                    "La llave SSH de GitHub ya estaba cargada en el ssh-agent: no se tocó.".into(),
+                );
             } else {
                 let src = if sp.bytes().is_empty() { &pass } else { &sp };
                 let mut input = src.bytes().to_vec();
@@ -410,7 +443,12 @@ impl UnlockJob {
                         .as_deref()
                         .map(qp)
                         .unwrap_or_else(|| "\"$HOME\"".into()),
-                    ssh_add_script(sock, self.ssh_key.as_deref(), AGENT_TTL)
+                    ssh_add_script(
+                        sock,
+                        self.ssh_key.as_deref(),
+                        self.github_host.as_deref(),
+                        AGENT_TTL
+                    )
                 );
                 let r = self.exec.sh_input(&script, &input);
                 zero(&mut input);
@@ -421,7 +459,7 @@ impl UnlockJob {
                     }
                     Err(e) => return Err(e.into()),
                     Ok(o) if o.ok() => {
-                        msgs.push("Llave SSH cargada en el ssh-agent por 2 h.".into())
+                        msgs.push("Llave SSH de GitHub cargada en el ssh-agent por 2 h.".into())
                     }
                     Ok(o) => {
                         ok = false;
@@ -463,6 +501,7 @@ impl Hub {
             exec: self.exec(Side::Wsl),
             agent_socket: sc.and_then(|s| s.agent_socket.clone()),
             ssh_key: sc.and_then(|s| s.ssh_key.clone()),
+            github_host: sc.and_then(|s| s.github_host.clone()),
             repo: sc.map(|s| s.repo_path.clone()),
         }
     }
@@ -563,7 +602,8 @@ mod tests {
     #[test]
     fn parse_status_end_to_end() {
         let out = "key=0A83FEA0D365B0C0\nnow=10000\ngrip=AA\nki=S KEYINFO AA D - - 1 P - - -\nki=OK\n\
-                   ttl=default-cache-ttl:24:0:x:3:3:N:600::7200\nttl=max-cache-ttl:24:2:x:3:3:N:7200::7200\nssh=0\n\
+                   ttl=default-cache-ttl:24:0:x:3:3:N:600::7200\nttl=max-cache-ttl:24:2:x:3:3:N:7200::7200\n\
+                   sshkey=/h/.ssh/id_rsa\nsshfp=SHA256:GH\nsshagent=0\nsshal=256 SHA256:GH raul@pc (RSA)\n\
                    rec={\"gpg_at\":9000,\"gpg_ttl\":7200,\"gpg_source\":\"terminal\",\"ssh_at\":null,\"ssh_ttl\":null,\"ssh_source\":null}\n";
         let s = parse_status(out, true);
         let g = s.gpg.unwrap();
@@ -574,6 +614,21 @@ mod tests {
         assert_eq!(s.ssh.unwrap().state, "unknown");
         assert!(s.rule.unwrap().contains("exactamente"));
         assert!(parse_status(out, false).ssh.is_none());
+        // only an unrelated key in the agent (real incident) → NOT loaded
+        let other = out.replace(
+            "sshal=256 SHA256:GH raul@pc (RSA)",
+            "sshal=256 SHA256:HL yoru@homelab (ED25519)",
+        );
+        let s = parse_status(&other, true);
+        assert_eq!(s.ssh.unwrap().state, "locked");
+        assert_eq!(
+            s.ssh_other_keys,
+            vec!["yoru@homelab (SHA256:HL)".to_string()]
+        );
+        assert_eq!(s.ssh_key.as_deref(), Some("/h/.ssh/id_rsa"));
+        // unreadable git config is reported in Spanish
+        let s = parse_status(&format!("gitcfg_err=fatal: bad config\n{out}"), true);
+        assert!(s.error.unwrap().contains("configuración de git"));
     }
 
     /// `scripts/hub-unlock-record` (terminal hook) carries the same function.
@@ -666,6 +721,7 @@ mod tests {
             }),
             agent_socket: None,
             ssh_key: None,
+            github_host: None,
             repo: None,
         };
         let st = job.status();

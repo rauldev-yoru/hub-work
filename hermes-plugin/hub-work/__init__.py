@@ -109,7 +109,7 @@ def active_context_text(a: dict | None, project: str | None = None) -> str | Non
         title, summary = read_label(a["project"], a.get("branch"), a["path"])
     about = ""
     if title or summary:
-        about = f" About this branch: {title or ''}{' — ' if title and summary else ''}{summary or ''}."
+        about = f" About this branch: {title or ''}{' — ' if title and summary else ''}{(summary or '').rstrip('.')}."
     return (f"[hub-work] Active project {a['project']} · worktree → branch {branch}, side {a['side']}, "
             f"path {a['path']}, dev port {port} (#{a['worktree_id']}).{about} When Raul asks for a change "
             f"without naming a branch, it applies to this worktree. {how}")

@@ -112,6 +112,9 @@ pub struct WorktreeView {
     /// last captured change set (diff of tracked files), if any
     #[serde(default)]
     pub changeset: Option<ChangeSet>,
+    /// short human title + summary of the branch (manual wins over AI)
+    #[serde(default)]
+    pub label: Option<crate::ai::Label>,
 }
 
 /// A diff captured from a worktree (typically a server cron run) that can be
@@ -175,6 +178,11 @@ pub struct ActiveContext {
     /// agents whether they may commit on the server
     #[serde(default)]
     pub server_clone: Option<String>,
+    /// branch label (filled on read, never stored in active.json)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

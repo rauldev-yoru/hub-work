@@ -22,6 +22,21 @@ export interface WorktreeView {
   can_validate: boolean;
   report: Report | null;
   changeset?: ChangeSet | null;
+  /** short human title + summary of the branch (manual wins over AI) */
+  label?: Label | null;
+}
+
+export interface Label {
+  title: string | null;
+  summary: string | null;
+  source: "manual" | "ai" | null;
+  head: string | null;
+  /** AI label made for an older head (new one pending) */
+  stale: boolean;
+  error: string | null;
+  model: string | null;
+  ms: number | null;
+  at: number | null;
 }
 
 export interface ChangeSet {
@@ -135,6 +150,9 @@ const WT = (p: string, id: number) => `${P(p)}/worktrees/${id}`;
 type Msg = { message: string };
 
 export const api = {
+  setLabel: (p: string, id: number, title: string | null, summary: string | null) =>
+    req<Label | null>("PUT", `${WT(p, id)}/label`, { title, summary }),
+  regenLabel: (p: string, id: number) => req<null>("POST", `${WT(p, id)}/label/regenerate`),
   projects: () => req<Project[]>("GET", "/api/projects"),
   activeProject: () => req<ProjectFocus>("GET", "/api/active-project"),
   setActiveProject: (project: string) => req<ProjectFocus>("POST", "/api/active-project", { project }),

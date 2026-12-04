@@ -260,6 +260,11 @@ pub struct PickerItem {
     pub validation: Option<String>,
     pub active: bool,
     pub dev_running: bool,
+    /// branch label (AI or manual), if any
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
 }
 
 /// Cheap snapshot for the plugin (DB + /proc only, no git/ssh).

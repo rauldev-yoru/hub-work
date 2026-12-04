@@ -131,6 +131,20 @@ enum Cmd {
         #[arg(long)]
         diff: bool,
     },
+    /// Branch label: show it, set a manual title/summary (wins over AI), or ask the AI to regenerate
+    Label {
+        sel: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        summary: Option<String>,
+        /// drop the manual label (AI label shows again)
+        #[arg(long)]
+        clear: bool,
+        /// regenerate the AI label on the hub's next pass
+        #[arg(long)]
+        regen: bool,
+    },
     /// "Promover a WSL": recreate the change set as a new uncommitted branch in a WSL worktree
     Promote {
         sel: String,
@@ -498,6 +512,9 @@ fn main() -> Result<()> {
                         v.wt.branch.as_deref().unwrap_or("(detached)"),
                         v.wt.path
                     );
+                    if let Some(t) = v.label.as_ref().and_then(|l| l.title.as_deref()) {
+                        println!("{:<14}↳ {t}", "");
+                    }
                 }
                 for s in &l.offline {
                     println!("! {s} offline");
@@ -609,6 +626,52 @@ fn main() -> Result<()> {
             print(j, &c, || match &c {
                 Some(c) => print_changeset(c),
                 None => println!("no change set yet"),
+            })?;
+        }
+        Cmd::Label {
+            sel,
+            title,
+            summary,
+            clear,
+            regen,
+        } => {
+            if regen {
+                hub.regen_label(p, &sel)?;
+            }
+            if clear || title.is_some() || summary.is_some() {
+                let w = hub.resolve(p, &sel)?;
+                let k = hub_core::ai::key(w.branch.as_deref(), &w.path);
+                let cur = hub.state.label(&w.project, &k)?.unwrap_or_default();
+                let (t, s) = if clear {
+                    (None, None)
+                } else {
+                    (title.or(cur.title), summary.or(cur.summary))
+                };
+                hub.set_label(p, &sel, t.as_deref(), s.as_deref())?;
+            }
+            let w = hub.resolve(p, &sel)?;
+            let l = hub
+                .state
+                .label(&w.project, &hub_core::ai::key(w.branch.as_deref(), &w.path))?
+                .and_then(|l| l.view(None));
+            print(j, &l, || match &l {
+                Some(l) => {
+                    println!(
+                        "{} [{}]",
+                        l.title.as_deref().unwrap_or("(sin título)"),
+                        l.source.as_deref().unwrap_or("-")
+                    );
+                    if let Some(s) = &l.summary {
+                        println!("{s}");
+                    }
+                    if let Some(e) = &l.error {
+                        println!("! ai: {e}");
+                    }
+                    if regen {
+                        println!("(regeneración pedida: el hub la hace en su próxima pasada)");
+                    }
+                }
+                None => println!("sin etiqueta todavía"),
             })?;
         }
         Cmd::Promote { sel, at_base } => {

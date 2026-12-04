@@ -35,6 +35,9 @@ pub struct Config {
     /// Zellij layouts + status plugin (`hw layout`)
     #[serde(default)]
     pub zellij: crate::zellij::ZellijCfg,
+    /// AI labels (title + summary per branch) via a local Ollama
+    #[serde(default)]
+    pub ai: crate::ai::AiCfg,
 }
 
 fn default_pc_code() -> String {

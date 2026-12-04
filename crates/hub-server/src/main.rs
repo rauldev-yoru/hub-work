@@ -576,6 +576,106 @@ async fn zellij_status(State(h): State<Shared>) -> ApiResult {
     blocking(h, |h| h.zellij_status()).await
 }
 
+#[derive(Deserialize)]
+struct LabelReq {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
+}
+/// Manual label (wins over AI); empty fields clear it.
+async fn set_label(
+    State(h): State<Shared>,
+    Path((p, sel)): Path<(String, String)>,
+    Json(r): Json<LabelReq>,
+) -> ApiResult {
+    blocking(h, move |h| {
+        h.set_label(Some(&p), &sel, r.title.as_deref(), r.summary.as_deref())
+    })
+    .await
+}
+async fn regen_label(State(h): State<Shared>, Path((p, sel)): Path<(String, String)>) -> ApiResult {
+    let v = blocking(h, move |h| h.regen_label(Some(&p), &sel)).await?;
+    AI_WAKE.store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(v)
+}
+
+static AI_WAKE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// AI label worker: sequential, one model call at a time, only for branches
+/// whose head changed; exponential backoff when Ollama fails (no retry storm).
+fn ai_worker(h: Shared) {
+    use std::sync::atomic::Ordering;
+    let mut failures: u32 = 0;
+    let mut last = Instant::now() - Duration::from_secs(3600);
+    loop {
+        std::thread::sleep(Duration::from_secs(2));
+        let Some(cfg) = h.lock().ok().map(|h| h.cfg.ai.clone()) else {
+            continue;
+        };
+        if !cfg.enabled {
+            continue;
+        }
+        let wait = if failures > 0 {
+            hub_core::ai::backoff_secs(failures)
+        } else {
+            cfg.interval_s
+        };
+        let woken = AI_WAKE.swap(false, Ordering::SeqCst) && failures == 0;
+        if !woken && last.elapsed() < Duration::from_secs(wait) {
+            continue;
+        }
+        last = Instant::now();
+        let jobs = match h.lock().map_err(|_| anyhow::anyhow!("poisoned")) {
+            Ok(g) => g.label_jobs(),
+            Err(e) => Err(e),
+        };
+        let jobs = match jobs {
+            Ok(j) => j,
+            Err(e) => {
+                eprintln!("ai labels: {e:#}");
+                continue;
+            }
+        };
+        let mut offline: Vec<Side> = vec![];
+        for j in jobs {
+            if offline.contains(&j.side) {
+                continue;
+            }
+            match j.run(&cfg) {
+                Ok(None) => {}
+                Err(e) => {
+                    // WSL asleep / ssh failure: skip that side this pass
+                    eprintln!("ai labels: {} {}: {e:#}", j.project, j.key);
+                    offline.push(j.side);
+                }
+                Ok(Some((head, Ok((t, s, ms))))) => {
+                    failures = 0;
+                    eprintln!("ai label {} {} ({ms} ms): {t}", j.project, j.key);
+                    if let Ok(g) = h.lock() {
+                        let _ = g
+                            .state
+                            .label_ai_set(&j.project, &j.key, &head, &t, &s, &cfg.model, ms);
+                    }
+                }
+                Ok(Some((_, Err(e)))) => {
+                    failures += 1;
+                    eprintln!(
+                        "ai labels: {e:#} (backoff {} s)",
+                        hub_core::ai::backoff_secs(failures)
+                    );
+                    if let Ok(g) = h.lock() {
+                        let _ = g
+                            .state
+                            .label_ai_error(&j.project, &j.key, &format!("{e:#}"));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}
+
 async fn active(State(h): State<Shared>) -> ApiResult {
     blocking(h, |h| h.where_()).await
 }
@@ -619,6 +719,14 @@ pub fn router(hub: Shared) -> Router {
             get(changeset),
         )
         .route("/api/projects/{p}/worktrees/{sel}/promote", post(promote))
+        .route(
+            "/api/projects/{p}/worktrees/{sel}/label",
+            axum::routing::put(set_label).post(set_label),
+        )
+        .route(
+            "/api/projects/{p}/worktrees/{sel}/label/regenerate",
+            post(regen_label),
+        )
         .route("/api/changesets/{id}/diff", get(changeset_diff))
         .route("/api/projects/{p}/base", get(base_status))
         .route("/api/projects/{p}/base/{side}/update", post(base_update))
@@ -723,6 +831,11 @@ async fn main() -> anyhow::Result<()> {
             }
             std::thread::sleep(Duration::from_secs(gap));
         });
+    }
+    // AI labels (optional; idle unless [ai] enabled)
+    {
+        let h = shared.clone();
+        std::thread::spawn(move || ai_worker(h));
     }
     let app = router(shared);
     let l = tokio::net::TcpListener::bind(&addr).await?;

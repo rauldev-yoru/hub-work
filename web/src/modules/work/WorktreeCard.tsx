@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import {
   Check, ChevronDown, ChevronRight, Code2, Download, ExternalLink, GitBranch, Loader2, Play, Plus, ScrollText,
-  FileDiff, Laptop, Monitor, ShieldCheck, Square, Trash2,
+  FileDiff, Laptop, Monitor, Pencil, RefreshCw, ShieldCheck, Sparkles, Square, Trash2,
 } from "lucide-react";
-import type { ChangeSet, Report, WorktreeView } from "../../api";
+import { api, type ChangeSet, type Label, type Report, type WorktreeView } from "../../api";
 import { cn } from "../../lib/cn";
 import { Badge, type Tone } from "../../ui/badge";
 import { Button, LinkButton } from "../../ui/button";
@@ -68,6 +68,7 @@ export function WorktreeCard({ w, busy, a, wslOnline = true, baseReady }: { w: W
               <h3 className="min-w-0 truncate font-mono text-[15px] font-medium" title={name}>{name}</h3>
               <span className="shrink-0 text-xs text-muted tabular-nums">#{w.id}</span>
             </div>
+            <LabelBlock w={w} />
             <div className="mt-0.5 truncate font-mono text-xs text-muted" title={w.path}>
               {w.head ? <span className="text-ink/70">{w.head}</span> : null}
               {w.head ? " · " : ""}
@@ -177,6 +178,111 @@ export function WorktreeCard({ w, busy, a, wslOnline = true, baseReady }: { w: W
         </Button>
       </div>
     </article>
+  );
+}
+
+/** AI/manual branch label under the branch name: view, edit (manual wins), regenerate. */
+function LabelBlock({ w }: { w: WorktreeView }) {
+  const [local, setLocal] = useState<Label | null | undefined>(undefined);
+  const [edit, setEdit] = useState(false);
+  const [t, setT] = useState("");
+  const [s, setS] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const l = local !== undefined ? local : w.label ?? null;
+  // the poll brings fresh data: drop the optimistic copy when it changes
+  useEffect(() => setLocal(undefined), [w.label?.title, w.label?.summary, w.label?.source]);
+  const start = () => {
+    setT(l?.source === "manual" ? l.title ?? "" : l?.title ?? "");
+    setS(l?.summary ?? "");
+    setEdit(true);
+  };
+  const save = async (title: string | null, summary: string | null) => {
+    setBusy(true);
+    try {
+      setLocal(await api.setLabel(w.project, w.id, title, summary));
+      setEdit(false);
+    } catch (e) {
+      setMsg(String((e as Error).message));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const regen = async () => {
+    setBusy(true);
+    try {
+      await api.regenLabel(w.project, w.id);
+      setMsg("Regenerando con IA…");
+    } catch (e) {
+      setMsg(String((e as Error).message));
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (edit)
+    return (
+      <div className="mt-2 grid gap-2">
+        <input
+          className="min-h-11 rounded-lg border border-line bg-bg px-3 text-sm"
+          value={t}
+          maxLength={80}
+          placeholder="Título corto"
+          onChange={(e) => setT(e.target.value)}
+          autoFocus
+        />
+        <textarea
+          className="min-h-16 rounded-lg border border-line bg-bg px-3 py-2 text-sm"
+          value={s}
+          maxLength={300}
+          placeholder="De qué trata la rama (1-2 líneas)"
+          onChange={(e) => setS(e.target.value)}
+        />
+        <div className="flex flex-wrap gap-2">
+          <Button variant="primary" disabled={busy} onClick={() => save(t, s)}>
+            {busy ? <Loader2 className="animate-spin" /> : <Check />} Guardar
+          </Button>
+          {l?.source === "manual" && (
+            <Button disabled={busy} onClick={() => save(null, null)} title="Vuelve a mostrar la etiqueta de la IA">
+              Quitar manual
+            </Button>
+          )}
+          <Button variant="ghost" onClick={() => setEdit(false)}>Cancelar</Button>
+        </div>
+      </div>
+    );
+  return (
+    <div className="group mt-1 flex items-start gap-1.5">
+      <div className="min-w-0 flex-1">
+        {l?.title ? (
+          <div className="flex items-center gap-1.5 text-sm font-medium text-ink">
+            {l.source === "ai" && <Sparkles className="size-3.5 shrink-0 text-accent-soft" aria-label="generado por IA" />}
+            <span className="truncate" title={l.title}>{l.title}</span>
+            {l.stale && <span className="shrink-0 text-[11px] text-muted">(actualizando)</span>}
+          </div>
+        ) : (
+          <div className="text-xs text-muted">{l?.error ? "Sin etiqueta (IA no disponible)" : "Sin etiqueta todavía"}</div>
+        )}
+        {l?.summary && <p className="line-clamp-2 text-xs text-muted" title={l.summary}>{l.summary}</p>}
+        {msg && <p className="text-[11px] text-muted">{msg}</p>}
+      </div>
+      <button
+        className="grid size-9 shrink-0 place-items-center rounded-md text-muted hover:bg-surface-2 hover:text-ink"
+        onClick={start}
+        aria-label="Editar etiqueta"
+        title="Editar título y descripción"
+      >
+        <Pencil className="size-4" />
+      </button>
+      <button
+        className="grid size-9 shrink-0 place-items-center rounded-md text-muted hover:bg-surface-2 hover:text-ink disabled:opacity-50"
+        onClick={regen}
+        disabled={busy}
+        aria-label="Regenerar etiqueta con IA"
+        title="Regenerar con IA"
+      >
+        {busy ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
+      </button>
+    </div>
   );
 }
 

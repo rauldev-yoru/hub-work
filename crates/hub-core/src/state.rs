@@ -77,6 +77,20 @@ CREATE TABLE IF NOT EXISTS changesets (
   promoted_to INTEGER
 );
 CREATE INDEX IF NOT EXISTS changesets_wt ON changesets(worktree_id, id);
+CREATE TABLE IF NOT EXISTS labels (
+  project TEXT NOT NULL,
+  key TEXT NOT NULL,
+  ai_title TEXT,
+  ai_summary TEXT,
+  ai_head TEXT,
+  ai_model TEXT,
+  ai_ms INTEGER,
+  ai_at INTEGER,
+  ai_error TEXT,
+  title TEXT,
+  summary TEXT,
+  PRIMARY KEY (project, key)
+);
 CREATE TABLE IF NOT EXISTS id_seq (
   name TEXT PRIMARY KEY,
   hwm INTEGER NOT NULL
@@ -815,6 +829,85 @@ impl State {
         Ok(())
     }
 
+    pub fn label(&self, project: &str, key: &str) -> Result<Option<crate::ai::LabelRow>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT * FROM labels WHERE project=?1 AND key=?2",
+                params![project, key],
+                |r| {
+                    Ok(crate::ai::LabelRow {
+                        ai_title: r.get("ai_title")?,
+                        ai_summary: r.get("ai_summary")?,
+                        ai_head: r.get("ai_head")?,
+                        ai_model: r.get("ai_model")?,
+                        ai_ms: r.get("ai_ms")?,
+                        ai_at: r.get("ai_at")?,
+                        ai_error: r.get("ai_error")?,
+                        title: r.get("title")?,
+                        summary: r.get("summary")?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Store a generated label for `head` (clears any previous error).
+    #[allow(clippy::too_many_arguments)]
+    pub fn label_ai_set(
+        &self,
+        project: &str,
+        key: &str,
+        head: &str,
+        title: &str,
+        summary: &str,
+        model: &str,
+        ms: i64,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO labels (project, key, ai_title, ai_summary, ai_head, ai_model, ai_ms, ai_at, ai_error)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,NULL)
+             ON CONFLICT(project, key) DO UPDATE SET ai_title=excluded.ai_title, ai_summary=excluded.ai_summary,
+               ai_head=excluded.ai_head, ai_model=excluded.ai_model, ai_ms=excluded.ai_ms, ai_at=excluded.ai_at, ai_error=NULL",
+            params![project, key, title, summary, head, model, ms, now()],
+        )?;
+        Ok(())
+    }
+
+    pub fn label_ai_error(&self, project: &str, key: &str, err: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO labels (project, key, ai_error) VALUES (?1,?2,?3)
+             ON CONFLICT(project, key) DO UPDATE SET ai_error=excluded.ai_error",
+            params![project, key, err],
+        )?;
+        Ok(())
+    }
+
+    /// Forget the AI head so the worker regenerates (manual part untouched).
+    pub fn label_ai_reset(&self, project: &str, key: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE labels SET ai_head=NULL, ai_error=NULL WHERE project=?1 AND key=?2",
+            params![project, key],
+        )?;
+        Ok(())
+    }
+
+    /// Manual title/summary (None clears that field → AI shows again).
+    pub fn label_manual_set(
+        &self,
+        project: &str,
+        key: &str,
+        title: Option<&str>,
+        summary: Option<&str>,
+    ) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO labels (project, key, title, summary) VALUES (?1,?2,?3,?4)
+             ON CONFLICT(project, key) DO UPDATE SET title=excluded.title, summary=excluded.summary",
+            params![project, key, title, summary],
+        )?;
+        Ok(())
+    }
+
     pub fn set_active(&self, id: i64) -> Result<()> {
         self.conn.execute(
             "INSERT INTO active (k, worktree_id) VALUES (1, ?1)
@@ -1114,6 +1207,27 @@ mod tests {
         assert_eq!(s.changeset(old).unwrap().unwrap().patch_path, "/p");
         let new = cs(&s, w);
         assert_eq!(s.last_changeset(w).unwrap().unwrap().id, new);
+    }
+
+    #[test]
+    fn labels_ai_and_manual() {
+        let s = State::memory().unwrap();
+        assert!(s.label("p", "b").unwrap().is_none());
+        s.label_ai_error("p", "b", "down").unwrap();
+        assert_eq!(
+            s.label("p", "b").unwrap().unwrap().ai_error.as_deref(),
+            Some("down")
+        );
+        s.label_ai_set("p", "b", "h1", "T", "S", "m", 10).unwrap();
+        let l = s.label("p", "b").unwrap().unwrap();
+        assert_eq!((l.ai_head.as_deref(), l.ai_error), (Some("h1"), None));
+        s.label_manual_set("p", "b", Some("Mine"), None).unwrap();
+        s.label_ai_reset("p", "b").unwrap();
+        let l = s.label("p", "b").unwrap().unwrap();
+        assert_eq!(
+            (l.title.as_deref(), l.ai_head, l.ai_title.as_deref()),
+            (Some("Mine"), None, Some("T"))
+        );
     }
 
     #[test]

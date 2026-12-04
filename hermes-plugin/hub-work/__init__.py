@@ -66,6 +66,23 @@ def read_active_project() -> str | None:
         return None
 
 
+def read_label(project: str, branch: str | None, path: str) -> tuple[str | None, str | None]:
+    """Branch label (manual wins over AI) straight from hub.db, read-only; never raises."""
+    try:
+        import sqlite3
+        key = branch or f"@{path}"
+        con = sqlite3.connect(f"file:{STATE / 'hub.db'}?mode=ro", uri=True, timeout=0.5)
+        try:
+            row = con.execute(
+                "SELECT COALESCE(title, ai_title), COALESCE(summary, ai_summary) FROM labels WHERE project=? AND key=?",
+                (project, key)).fetchone()
+        finally:
+            con.close()
+        return (row[0], row[1]) if row else (None, None)
+    except Exception:
+        return (None, None)
+
+
 def active_context_text(a: dict | None, project: str | None = None) -> str | None:
     """Context line for the agent. `project` = active project (may have no active worktree)."""
     if a and project and a.get("project") != project:
@@ -87,8 +104,14 @@ def active_context_text(a: dict | None, project: str | None = None) -> str | Non
     else:
         how = (f"Files are local on this server at {a['path']} (use file tools directly). "
                f"Read-only clone: commits/push are blocked; validation only (tsc/tests/build).")
+    title, summary = a.get("title"), a.get("summary")
+    if not title and not summary:
+        title, summary = read_label(a["project"], a.get("branch"), a["path"])
+    about = ""
+    if title or summary:
+        about = f" About this branch: {title or ''}{' — ' if title and summary else ''}{summary or ''}."
     return (f"[hub-work] Active project {a['project']} · worktree → branch {branch}, side {a['side']}, "
-            f"path {a['path']}, dev port {port} (#{a['worktree_id']}). When Raul asks for a change "
+            f"path {a['path']}, dev port {port} (#{a['worktree_id']}).{about} When Raul asks for a change "
             f"without naming a branch, it applies to this worktree. {how}")
 
 

@@ -214,6 +214,16 @@ restaura su worktree). Es el valor por defecto de `hw`, de las tools `hw_*`, de 
 contexto del plugin de Hermes y de la barra de Zellij. API: `GET/POST /api/active-project`.
 hub-server relee config.toml cuando cambia (no hace falta reiniciarlo).
 
+## Etiquetas IA por worktree
+
+Cada rama (clave `project + branch`; `@<path>` si está detached) tiene un **título corto** (≤6 palabras) y un **resumen** (≤200 caracteres) en español, generados por un Ollama local (`[ai]` en `config.toml`, ver `examples/config.toml`).
+
+- **Cuándo**: un worker de `hub-server` revisa cada `interval_s` (300 s) los worktrees de todos los proyectos (server primero; si WSL está offline, se salta ese lado) y llama al modelo **solo si el HEAD cambió** desde la última etiqueta. Llamadas secuenciales, `think: false`, `keep_alive` corto (30 s: la GPU se comparte con ComfyUI), salida JSON forzada con `format`, límites recortados en código.
+- **Entrada**: nombre de rama, commits `merge-base(origin/HEAD|origin/main|main)..HEAD` (máx 20), `git diff --stat`, rutas cambiadas (incl. no trackeadas) e info del último change set. Sin commits ni cambios → describe la intención por el nombre de la rama.
+- **Ollama caído**: etiqueta `null` (o la anterior), `label.error` con el motivo y backoff exponencial 60 s → 30 min; nunca un bucle de reintentos. `enabled = false` → el worker no hace nada.
+- **Manual gana**: `PUT /api/projects/{p}/worktrees/{sel}/label` `{title, summary}` (vacío/`null` borra esa parte y vuelve la de IA); `POST …/label/regenerate` fuerza regenerar en la próxima pasada (inmediata desde la web). CLI: `hw label <sel> [--title T] [--summary S] [--clear] [--regen]` (`--regen` desde CLI espera la siguiente pasada del worker).
+- **Dónde se ve**: campo `label` de cada worktree en `GET …/worktrees` (`title, summary, source: manual|ai, head, stale, error, model, ms, at`), `title`/`summary` en `/api/zellij/picker` (Alt+p) y en `/api/active` / `/api/active-project`, línea `↳ título` en `hw ls`, tarjeta web bajo el nombre de la rama (lápiz = editar, ↻ = regenerar) y el contexto del plugin de Hermes ("About this branch: …").
+
 ## Zellij (Fase B)
 
 Layouts por worktree generados por el hub + plugin WASM de estado con sincronización

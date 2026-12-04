@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod ai;
 pub mod base;
 pub mod config;
 pub mod exec;

@@ -55,6 +55,38 @@ pub struct ProjectFocus {
     pub active: Option<ActiveContext>,
 }
 
+/// One label (re)generation candidate (see `Hub::label_jobs`).
+pub struct LabelJob {
+    pub project: String,
+    pub key: String,
+    pub side: Side,
+    pub branch: Option<String>,
+    pub path: String,
+    pub changeset: Option<String>,
+    /// head the stored AI label was generated for
+    pub ai_head: Option<String>,
+    pub exec: Box<dyn Exec>,
+}
+
+impl LabelJob {
+    /// Collect git context and, when the head changed, call the model. Runs
+    /// WITHOUT the hub lock. Ok(None) = up to date / nothing to label.
+    #[allow(clippy::type_complexity)]
+    pub fn run(
+        &self,
+        cfg: &crate::ai::AiCfg,
+    ) -> Result<Option<(String, Result<(String, String, i64)>)>> {
+        let Some(inp) = crate::ai::collect(&*self.exec, &self.path)? else {
+            return Ok(None);
+        };
+        if self.ai_head.as_deref() == Some(inp.head.as_str()) {
+            return Ok(None);
+        }
+        let p = crate::ai::prompt(self.branch.as_deref(), &inp, self.changeset.as_deref());
+        Ok(Some((inp.head, crate::ai::generate(cfg, &p))))
+    }
+}
+
 pub fn sanitize(branch: &str) -> String {
     branch
         .chars()
@@ -272,6 +304,10 @@ impl Hub {
                     can_validate: sc.is_some_and(|s| !s.validate.is_empty()),
                     report: self.state.last_report(w.id)?,
                     changeset: self.state.last_changeset(w.id)?,
+                    label: self
+                        .state
+                        .label(&name, &crate::ai::key(w.branch.as_deref(), &w.path))?
+                        .and_then(|l| l.view(st.and_then(|s| s.head.as_deref()))),
                 });
             }
         }
@@ -399,6 +435,8 @@ impl Hub {
                 .projects
                 .get(&w.project)
                 .map(|p| p.server_clone.as_str().to_string()),
+            title: None,
+            summary: None,
         };
         let f = self.state_dir.join("active.json");
         std::fs::write(&f, serde_json::to_string_pretty(&ctx)?)?;
@@ -410,7 +448,86 @@ impl Hub {
         if self.state.active()?.is_none() || !f.exists() {
             return Ok(None);
         }
-        Ok(Some(serde_json::from_str(&std::fs::read_to_string(f)?)?))
+        let mut c: ActiveContext = serde_json::from_str(&std::fs::read_to_string(f)?)?;
+        if let Some(l) = self
+            .state
+            .label(&c.project, &crate::ai::key(c.branch.as_deref(), &c.path))?
+            .and_then(|l| l.view(None))
+        {
+            c.title = l.title;
+            c.summary = l.summary;
+        }
+        Ok(Some(c))
+    }
+
+    /// Manual label (wins over AI). Empty/None fields clear that part.
+    pub fn set_label(
+        &self,
+        project: Option<&str>,
+        sel: &str,
+        title: Option<&str>,
+        summary: Option<&str>,
+    ) -> Result<Option<crate::ai::Label>> {
+        let w = self.resolve(project, sel)?;
+        let k = crate::ai::key(w.branch.as_deref(), &w.path);
+        fn nz(s: Option<&str>) -> Option<&str> {
+            s.map(str::trim).filter(|s| !s.is_empty())
+        }
+        let t = nz(title).map(|t| t.chars().take(80).collect::<String>());
+        let s = nz(summary).map(|s| s.chars().take(300).collect::<String>());
+        self.state
+            .label_manual_set(&w.project, &k, t.as_deref(), s.as_deref())?;
+        Ok(self.state.label(&w.project, &k)?.and_then(|l| l.view(None)))
+    }
+
+    /// Ask the AI worker to regenerate this branch's label on its next pass.
+    pub fn regen_label(&self, project: Option<&str>, sel: &str) -> Result<()> {
+        let w = self.resolve(project, sel)?;
+        self.state
+            .label_ai_reset(&w.project, &crate::ai::key(w.branch.as_deref(), &w.path))
+    }
+
+    /// Worktrees whose label may need (re)generation, one per project+branch.
+    /// DB only (cheap, safe under the hub lock); git runs later without it.
+    pub fn label_jobs(&self) -> Result<Vec<LabelJob>> {
+        let mut out: Vec<LabelJob> = vec![];
+        for name in self.cfg.projects.keys() {
+            let mut wts = self.state.list(name)?;
+            // server first: the WSL side may be asleep
+            wts.sort_by_key(|w| (w.side != Side::Server, !w.managed, w.id));
+            for w in wts {
+                let key = crate::ai::key(w.branch.as_deref(), &w.path);
+                if out.iter().any(|j| j.project == *name && j.key == key) {
+                    continue;
+                }
+                let cs = self.state.last_changeset(w.id)?.map(|c| {
+                    format!(
+                        "{} archivo(s) (+{} -{}): {}",
+                        c.files.len(),
+                        c.insertions,
+                        c.deletions,
+                        c.files
+                            .iter()
+                            .take(10)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                });
+                let row = self.state.label(name, &key)?;
+                out.push(LabelJob {
+                    project: name.clone(),
+                    key,
+                    side: w.side,
+                    branch: w.branch.clone(),
+                    path: w.path.clone(),
+                    changeset: cs,
+                    ai_head: row.and_then(|r| r.ai_head),
+                    exec: self.exec(w.side),
+                });
+            }
+        }
+        Ok(out)
     }
 
     pub fn adopt(&self, project: Option<&str>, sel: &str) -> Result<Worktree> {
@@ -1439,6 +1556,8 @@ impl Hub {
                     validation: v.report.map(|r| r.status),
                     active: v.active,
                     dev_running: v.dev_running,
+                    title: v.label.as_ref().and_then(|l| l.title.clone()),
+                    summary: v.label.as_ref().and_then(|l| l.summary.clone()),
                 });
             }
         }
@@ -2125,6 +2244,72 @@ mod tests {
             (new.id, Some("rh/deps/new-cron"))
         );
         assert!(Path::new(&old.patch_path).exists(), "old patch kept");
+    }
+
+    #[test]
+    fn labels_manual_in_ls_and_ai_jobs() {
+        let mut f = fx(5);
+        let b = f.hub.create(None, "b", Side::Server, Origin::Raul).unwrap();
+        let id = b.worktree.id.to_string();
+        f.hub.cfg.ai = crate::ai::AiCfg {
+            enabled: true,
+            url: "http://127.0.0.1:9".into(),
+            timeout_s: 3,
+            ..Default::default()
+        };
+        let jobs = f.hub.label_jobs().unwrap();
+        let j = jobs.iter().find(|j| j.key == "b").unwrap();
+        let (head, res) = j.run(&f.hub.cfg.ai).unwrap().unwrap();
+        assert!(res.is_err(), "ollama down → error, no hang");
+        f.hub
+            .state
+            .label_ai_set("p", "b", &head, "Título IA", "resumen", "m", 5)
+            .unwrap();
+        // same head → nothing to do
+        let j = f
+            .hub
+            .label_jobs()
+            .unwrap()
+            .into_iter()
+            .find(|j| j.key == "b")
+            .unwrap();
+        assert!(j.run(&f.hub.cfg.ai).unwrap().is_none());
+        let lab = |f: &Fx| {
+            f.hub
+                .ls(None)
+                .unwrap()
+                .worktrees
+                .into_iter()
+                .find(|v| v.wt.id == b.worktree.id)
+                .unwrap()
+                .label
+                .unwrap()
+        };
+        assert_eq!(
+            (lab(&f).title.unwrap(), lab(&f).source.unwrap()),
+            ("Título IA".into(), "ai".into())
+        );
+        f.hub.set_label(None, &id, Some(" Mío "), None).unwrap();
+        let l = lab(&f);
+        assert_eq!(
+            (
+                l.title.as_deref(),
+                l.summary.as_deref(),
+                l.source.as_deref()
+            ),
+            (Some("Mío"), Some("resumen"), Some("manual"))
+        );
+        f.hub.set_label(None, &id, None, None).unwrap();
+        assert_eq!(lab(&f).source.as_deref(), Some("ai"));
+        f.hub.regen_label(None, &id).unwrap();
+        let j = f
+            .hub
+            .label_jobs()
+            .unwrap()
+            .into_iter()
+            .find(|j| j.key == "b")
+            .unwrap();
+        assert!(j.ai_head.is_none());
     }
 
     #[test]

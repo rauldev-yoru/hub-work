@@ -6,6 +6,16 @@
 #   password_file = "~/.config/hub-work/opencode.pw",
 #   start = "systemctl --user start opencode-serve"
 # The password is read from the 0600 file at start (never in args or the unit).
+#
+# Variant used on Raul's WSL: `serve --service --hostname 127.0.0.1 --port 4096`.
+# --service registers ~/.local/state/opencode/service.json so a plain
+# `opencode` CLI/TUI reuses this server instead of auto-spawning its own
+# background service (verified 2.5.1: one `opencode serve` process). In that
+# mode OPENCODE_PASSWORD is IGNORED: the password comes from the service
+# config ~/.config/opencode/service.json ("password", also hostname/port),
+# which must hold the same value as the hub's password_file (both 0600).
+# After `opencode upgrade`, restart the unit (a version mismatch makes the CLI
+# replace the registered server).
 [Unit]
 Description=OpenCode v2 server (hub-work)
 After=network.target

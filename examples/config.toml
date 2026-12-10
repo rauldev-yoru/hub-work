@@ -124,7 +124,9 @@ default_model = "opencode/big-pickle"
 start = "systemctl --user start opencode-serve"   # deploy/opencode-serve.service
 # launcher = "~/.local/bin/oc-attach"              # scripts/oc-attach
 
-# [opencode.wsl]
-# url = "http://127.0.0.1:4096"
-# password_file = "~/.config/hub-work/opencode.pw"
-# start = "systemctl --user start opencode-serve"
+[opencode.wsl]               # Raul's WSL (applied): unit ~/.config/systemd/user/opencode.service
+url = "http://127.0.0.1:4096"
+password_file = "~/.config/hub-work/opencode.pw"   # 0600, same value as ~/.config/opencode/service.json
+bin = "~/.opencode/bin/opencode"
+start = "systemctl --user start opencode.service"
+launcher = "~/.local/bin/oc-attach"

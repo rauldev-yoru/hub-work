@@ -8,6 +8,7 @@ pub mod hub;
 pub mod model;
 pub mod monitor;
 pub mod onboard;
+pub mod opencode;
 pub mod state;
 pub mod unlock;
 pub mod zellij;

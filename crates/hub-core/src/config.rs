@@ -38,6 +38,9 @@ pub struct Config {
     /// AI labels (title + summary per branch) via a local Ollama
     #[serde(default)]
     pub ai: crate::ai::AiCfg,
+    /// OpenCode v2 servers per side (`[opencode.server]` / `[opencode.wsl]`)
+    #[serde(default)]
+    pub opencode: crate::opencode::OpenCodeCfg,
 }
 
 fn default_pc_code() -> String {

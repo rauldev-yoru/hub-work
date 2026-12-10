@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# oc-attach <url> <dir> [session] [password_file]
+# Attach the OpenCode v2 TUI to the hub-managed server, opened in <dir> on
+# <session>. Used by the hub's "OpenCode en PC" (Windows Terminal → wsl.exe →
+# this script). The password is read here from a 0600 file (default
+# ~/.config/hub-work/opencode.pw) and exported only to opencode's environment:
+# it never appears in wt.exe/wsl.exe/ps arguments.
+# Install: install -m755 scripts/oc-attach ~/.local/bin/  (on each side)
+set -euo pipefail
+url=${1:?url}; dir=${2:?dir}; sid=${3:-}; pwf=${4:-}
+[ -n "$pwf" ] || pwf="$HOME/.config/hub-work/opencode.pw"
+case $pwf in "~/"*) pwf="$HOME/${pwf#\~/}" ;; esac
+bin=${OC_BIN:-opencode}
+command -v "$bin" >/dev/null || bin="$HOME/.opencode/bin/opencode"
+if [ -r "$pwf" ]; then OPENCODE_PASSWORD="$(<"$pwf")"; export OPENCODE_PASSWORD; fi
+cd "$dir"
+if [ -n "$sid" ]; then exec "$bin" --server "$url" -s "$sid"; else exec "$bin" --server "$url"; fi

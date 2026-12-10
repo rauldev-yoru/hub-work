@@ -1,0 +1,24 @@
+# OpenCode v2 server for hub-work (one per side). Install:
+#   install -m644 deploy/opencode-serve.service ~/.config/systemd/user/
+#   umask 077; head -c 24 /dev/urandom | base64 > ~/.config/hub-work/opencode.pw
+#   systemctl --user daemon-reload && systemctl --user enable --now opencode-serve
+# then in config.toml: [opencode.<side>] url = "http://127.0.0.1:4096",
+#   password_file = "~/.config/hub-work/opencode.pw",
+#   start = "systemctl --user start opencode-serve"
+# The password is read from the 0600 file at start (never in args or the unit).
+[Unit]
+Description=OpenCode v2 server (hub-work)
+After=network.target
+
+[Service]
+Type=simple
+# ($$ = literal $ for bash; systemd would expand a single one itself)
+ExecStart=/bin/bash -c 'OPENCODE_PASSWORD="$$(<"$$HOME/.config/hub-work/opencode.pw")" exec "$$HOME/.opencode/bin/opencode" serve --hostname 127.0.0.1 --port 4096'
+Restart=on-failure
+RestartSec=10
+# not a heavy job, but keep a runaway agent from starving the box
+MemoryHigh=4G
+MemoryMax=6G
+
+[Install]
+WantedBy=default.target

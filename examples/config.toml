@@ -108,3 +108,23 @@ validate = [
   { name = "frontend:test", cmd = "cd frontend && npm test -- --reporter=dot" },
   { name = "frontend:build", cmd = "cd frontend && npm run build" },
 ]
+
+# OpenCode v2 (hub-native; replaces the opencode_wsl MCP). One server per side,
+# URL as seen FROM that side. The hub reaches it with one curl per request run
+# on that side (WSL: through `ssh wsl-pc`, on demand; PC asleep = clear error).
+[opencode]
+wt = "/mnt/c/Users/raulr/AppData/Local/Microsoft/WindowsApps/wt.exe"  # "OpenCode en PC"
+wsl_distro = "Ubuntu"
+server_ssh = "homelab"     # ssh alias of the server as seen from WSL (TUI of server sessions)
+
+[opencode.server]
+url = "http://127.0.0.1:4096"
+password_file = "~/.config/hub-work/opencode.pw"   # 0600, never logged
+default_model = "opencode/big-pickle"
+start = "systemctl --user start opencode-serve"   # deploy/opencode-serve.service
+# launcher = "~/.local/bin/oc-attach"              # scripts/oc-attach
+
+# [opencode.wsl]
+# url = "http://127.0.0.1:4096"
+# password_file = "~/.config/hub-work/opencode.pw"
+# start = "systemctl --user start opencode-serve"

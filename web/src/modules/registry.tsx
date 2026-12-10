@@ -1,5 +1,5 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from "react";
-import { Activity, Bot, FolderGit2, Gauge, Library, ListChecks, type LucideIcon } from "lucide-react";
+import { Activity, Bot, Code2, FolderGit2, Gauge, Library, ListChecks, type LucideIcon } from "lucide-react";
 import { WorkStatus, SystemStatus, ServicesStatus } from "./tileStatus";
 import { ActivityStatus } from "./activity/ActivityIndicator";
 
@@ -28,6 +28,14 @@ export const MODULES: ModuleDef[] = [
     hue: "#a78bfa",
     component: lazy(() => import("./work/WorkModule")),
     status: WorkStatus,
+  },
+  {
+    id: "opencode",
+    title: "OpenCode",
+    subtitle: "Sesiones por worktree, permisos, diff y prompt",
+    icon: Code2,
+    hue: "#22d3ee",
+    component: lazy(() => import("./opencode/OpenCodeModule")),
   },
   {
     id: "actividad",

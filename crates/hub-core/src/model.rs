@@ -216,6 +216,9 @@ pub struct Report {
     /// 1-based FIFO position while `queued`
     #[serde(default)]
     pub queue_position: Option<usize>,
+    /// check names fixed when the run was queued/started (None = rows before this column)
+    #[serde(default)]
+    pub planned: Option<Vec<String>>,
 }
 
 /// A tsc/lint/test/build run seen inside a known worktree.

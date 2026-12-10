@@ -121,6 +121,7 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE changesets ADD COLUMN promote_started INTEGER",
     "ALTER TABLE changesets ADD COLUMN promote_finished INTEGER",
     "ALTER TABLE changesets ADD COLUMN promote_message TEXT",
+    "ALTER TABLE reports ADD COLUMN planned TEXT",
 ];
 
 pub fn now_ms() -> i64 {
@@ -167,6 +168,9 @@ fn report_row(r: &Row) -> rusqlite::Result<Report> {
         current_started: r.get("current_started")?,
         queued_at: r.get("queued_at")?,
         queue_position: None,
+        planned: r
+            .get::<_, Option<String>>("planned")?
+            .and_then(|s| serde_json::from_str(&s).ok()),
     })
 }
 
@@ -413,6 +417,15 @@ impl State {
             params![worktree_id, head, now()],
         )?;
         Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Freeze the check names this run executes (totals never follow later config edits).
+    pub fn report_set_planned(&self, id: i64, names: &[String]) -> Result<()> {
+        self.conn.execute(
+            "UPDATE reports SET planned=?2 WHERE id=?1",
+            params![id, serde_json::to_string(names)?],
+        )?;
+        Ok(())
     }
 
     /// Store progress; a non-`running` status also stamps finished_at.

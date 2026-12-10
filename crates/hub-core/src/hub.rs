@@ -1302,6 +1302,8 @@ impl Hub {
         .with_context(|| format!("#{} not usable at {}", w.id, w.path))?;
         if self.heavy_running()? >= self.cfg.max_heavy_jobs {
             let report_id = self.state.report_queue(w.id, Some(head.trim()))?;
+            self.state
+                .report_set_planned(report_id, &check_names(&sc))?;
             let position = self.state.queued()?.len();
             return Ok(ValidateStart::Queued {
                 report_id,
@@ -1309,6 +1311,8 @@ impl Hub {
             });
         }
         let report_id = self.state.report_start(w.id, Some(head.trim()))?;
+        self.state
+            .report_set_planned(report_id, &check_names(&sc))?;
         Ok(ValidateStart::Run(Box::new(self.job(report_id, w, sc))))
     }
 
@@ -1397,6 +1401,7 @@ impl Hub {
                 continue;
             };
             if self.state.report_promote(r.id)? {
+                self.state.report_set_planned(r.id, &check_names(&sc))?;
                 return Ok(Some(self.job(r.id, w, sc)));
             }
         }
@@ -1587,6 +1592,10 @@ fn git_out(ex: &dyn Exec, script: &str) -> Result<String> {
 fn is_offline(e: &anyhow::Error) -> bool {
     e.downcast_ref::<ExecError>()
         .is_some_and(|e| matches!(e, ExecError::Offline(_)))
+}
+
+fn check_names(sc: &crate::config::SideCfg) -> Vec<String> {
+    sc.validate.iter().map(|c| c.name.clone()).collect()
 }
 
 #[cfg(test)]

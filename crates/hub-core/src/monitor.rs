@@ -578,9 +578,7 @@ impl Hub {
         t: i64,
     ) -> Item {
         let sc = w.and_then(|w| self.cfg.projects.get(&w.project)?.side(w.side));
-        let names: Vec<String> = sc
-            .map(|s| s.validate.iter().map(|c| c.name.clone()).collect())
-            .unwrap_or_default();
+        let names = report_checks(r, sc);
         let hist = w.map(|w| h(&w.project)).unwrap_or_default();
         let expected = (!names.is_empty() && names.iter().all(|n| hist.contains_key(n)))
             .then(|| names.iter().map(|n| hist[n]).sum::<u64>());
@@ -625,6 +623,20 @@ impl Hub {
             background: true,
         }
     }
+}
+
+/// Check names of a report: the list frozen at start; old rows fall back to the
+/// stored results once finished, else to the current config (still running).
+fn report_checks(r: &Report, sc: Option<&crate::config::SideCfg>) -> Vec<String> {
+    if let Some(p) = &r.planned {
+        return p.clone();
+    }
+    let stored = || r.checks.iter().map(|c| c.name.clone()).collect();
+    if r.finished_at.is_some() && r.status != "running" && r.status != "queued" {
+        return stored();
+    }
+    sc.map(|s| s.validate.iter().map(|c| c.name.clone()).collect())
+        .unwrap_or_else(stored)
 }
 
 /// "Promover a WSL" run as an activity item (key `promote:<changeset>`).
@@ -751,6 +763,45 @@ mod tests {
             })
             .unwrap();
         (t, h, id)
+    }
+
+    fn cr(name: &str) -> crate::model::CheckResult {
+        crate::model::CheckResult {
+            name: name.into(),
+            cmd: "true".into(),
+            code: 0,
+            ok: true,
+            duration_ms: 1,
+            tail: String::new(),
+        }
+    }
+
+    #[test]
+    fn finished_report_totals_come_from_the_report_not_config() {
+        // config of this hub has NO validate checks (as if edited later)
+        let (_t, h, id) = hub();
+        let names: Vec<String> = ["tsc", "lint", "test", "build"].map(String::from).into();
+        // new row: planned list frozen at start
+        let a = h.state.report_start(id, None).unwrap();
+        h.state.report_set_planned(a, &names).unwrap();
+        let done: Vec<_> = names.iter().map(|n| cr(n)).collect();
+        h.state.report_update(a, "passed", &done).unwrap();
+        // legacy row (no planned): 3 stored results while config now has 4
+        let b = h.state.report_start(id, None).unwrap();
+        h.state.report_update(b, "passed", &done[..3]).unwrap();
+        // worktree removed afterwards
+        h.state.delete(id).unwrap();
+        let s = h.activity_snapshot().unwrap();
+        for (rid, n) in [(a, 4), (b, 3)] {
+            let it = s
+                .recent
+                .iter()
+                .find(|i| i.report_id == Some(rid))
+                .expect("report listed");
+            assert_eq!(it.checks_done, Some(n), "report {rid}");
+            assert_eq!(it.checks_total, Some(n), "report {rid}");
+        }
+        assert_eq!(h.state.report(a).unwrap().unwrap().planned, Some(names));
     }
 
     fn hs(key: &str, command: &str, cwd: Option<&str>) -> HookStart {

@@ -1,7 +1,7 @@
 name: hub-work
-version: 0.1.0
+version: 0.2.0
 manifest_version: 1
-description: "hub-work: inject the active worktree into every turn and expose hw_* tools over the hub API."
+description: "hub-work: inject the active worktree into every turn, expose hw_*/oc_* tools over the hub API, and publish 'agent waiting' state for the Shima island."
 author: Yoru
 license: MIT OR Apache-2.0
 provides_tools:
@@ -12,9 +12,34 @@ provides_tools:
   - hw_rm
   - hw_validate
   - hw_report
+  - hw_capture
+  - hw_changeset
+  - hw_promote
+  - hw_open_pc
   - hw_activity
+  - oc_status
+  - oc_sessions
+  - oc_new
+  - oc_prompt
+  - oc_messages
+  - oc_permissions
+  - oc_reply
+  - oc_interrupt
+  - oc_diff
+  - oc_open_pc
 provides_hooks:
   - pre_llm_call
   - pre_tool_call
   - post_tool_call
+  - on_human_input_request
+  - on_human_input_resolved
+config_schema:
+  island:
+    type: bool
+    default: true
+    description: "Publish human-input waits to <hermes root>/cache/island/<profile>-<pid>.json (Shima island). false = no island hooks."
+  island_only:
+    type: bool
+    default: false
+    description: "Register ONLY the island hooks (no hw_*/oc_* tools, no injected context). For non-work profiles."
 requires_env: []

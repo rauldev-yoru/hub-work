@@ -43,11 +43,28 @@ Unit systemd de usuario (`deploy/hub-server.service`), escucha en `127.0.0.1:879
 - Tools `hw_status`, `hw_use`, `hw_new`, `hw_sync`, `hw_rm` (el agente no tiene `discard`), `hw_validate`, `hw_report`.
 - Instalación: `ln -s $PWD/hermes-plugin/hub-work ~/.hermes/plugins/hub-work && hermes plugins enable hub-work` y reiniciar el gateway.
 
+### Hooks island (Shima)
+
+- `on_human_input_request` / `on_human_input_resolved` (`hermes-plugin/hub-work/island.py`, solo stdlib):
+  cada espera humana (aprobación, clarify, sudo, elicitation) se publica en
+  `~/.hermes/cache/island/<perfil>-<pid>.json` (raíz compartida por todos los perfiles; override
+  `HUB_WORK_ISLAND_DIR`). Formato `island-file v1`: `v, profile, pid, proc_start, updated_at, waiting[]`
+  con `request_id, kind, session_id, platform, since`. **Nunca** `prompt`, `session_key` ni `outcome`.
+- Escritura inline bajo lock, tmp + `os.replace`, archivo `0600`, dir `0700`; sin esperas = sin archivo.
+  Un error de disco nunca llega al prompt. Entradas > 2 h se descartan; `register()` borra archivos de
+  pids muertos o reusados (`proc_start` = campo 22 de `/proc/<pid>/stat`).
+- Settings (`plugins.entries.hub-work.settings`): `island` (default `true`; `false` = sin hooks island) e
+  `island_only` (default `false`; `true` = **solo** los hooks island, sin tools ni contexto: perfiles que
+  no son de trabajo, p. ej. `coder`).
+- Código nuevo requiere reiniciar `hermes-gateway` **y** `hermes-dashboard` (cachea plugins aparte); los
+  CLI/TUI abiertos lo ven solo en sesiones nuevas.
+
 ## Desarrollo
 
 ```
 cargo test && cargo clippy --all-targets
 cargo build --release   # target/release/hw
+python -m pytest hermes-plugin/tests -q   # plugin (stdlib; pytest + pyyaml solo para tests)
 ```
 
 Licencia: MIT OR Apache-2.0.

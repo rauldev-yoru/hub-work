@@ -6,6 +6,8 @@
 - pre/post_tool_call on `terminal`: heavy checks (tsc/lint/test/build) run inside a
   known worktree are reported to the hub's activity monitor. Fire-and-forget on a
   daemon thread with short timeouts: never raises, never slows or blocks the call.
+- on_human_input_request/resolved: "agent waiting on Raul" state for the Shima island
+  (`island.py`). Settings: `island` (default true), `island_only` (default false).
 """
 from __future__ import annotations
 
@@ -532,15 +534,71 @@ OC_TOOLS = [
 TOOLS.extend(OC_TOOLS)
 
 
+def _flag(value, default: bool) -> bool:
+    """Plugin setting as bool (YAML bool, or a string/number typed by hand)."""
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    s = str(value).strip().lower()
+    if s in ("1", "true", "yes", "on"):
+        return True
+    if s in ("0", "false", "no", "off"):
+        return False
+    return default
+
+
+def _setting(ctx, key: str, default: bool) -> bool:
+    try:
+        return _flag(ctx.get_config(key, default), default)
+    except Exception:
+        return default
+
+
+def _register_island(ctx) -> None:
+    """Shima island observers (`plugins.entries.hub-work.settings.island`, default on)."""
+    import atexit
+
+    from . import island
+
+    try:
+        profile = ctx.profile_name
+    except Exception:
+        profile = "default"
+    isl = island.Island(profile)
+    isl.prune_dead()
+    # bound to this profile's Island: the multiplexed gateway loads the plugin once per profile
+    ctx.register_hook("on_human_input_request", isl.on_request)
+    ctx.register_hook("on_human_input_resolved", isl.on_resolved)
+    atexit.register(isl.cleanup)
+    # The dashboard tears per-profile managers down routinely: without this every reload would
+    # leave one more atexit handler (holding an old Island) in a long-lived process. The file is
+    # NOT deleted on unload: the next Island adopts it. `ctx.on_unload` exists in current Hermes
+    # (PluginContext + host child); older hosts without it just keep the old behaviour.
+    try:
+        ctx.on_unload(lambda: atexit.unregister(isl.cleanup))
+    except Exception:
+        pass
+
+
 def register(ctx):
-    for name, handler, desc, props, req in TOOLS:
-        ctx.register_tool(
-            name=name,
-            toolset="hub_work",
-            schema={"name": name, "description": desc,
-                    "parameters": {"type": "object", "properties": props, "required": req}},
-            handler=handler,
-        )
-    ctx.register_hook("pre_llm_call", _pre_llm_call)
-    ctx.register_hook("pre_tool_call", _pre_tool_call)
-    ctx.register_hook("post_tool_call", _post_tool_call)
+    # island_only: true → only the island hooks (non-work profiles: no hw_* tools, no injected context)
+    if not _setting(ctx, "island_only", False):
+        for name, handler, desc, props, req in TOOLS:
+            ctx.register_tool(
+                name=name,
+                toolset="hub_work",
+                schema={"name": name, "description": desc,
+                        "parameters": {"type": "object", "properties": props, "required": req}},
+                handler=handler,
+            )
+        ctx.register_hook("pre_llm_call", _pre_llm_call)
+        ctx.register_hook("pre_tool_call", _pre_tool_call)
+        ctx.register_hook("post_tool_call", _post_tool_call)
+    if _setting(ctx, "island", True):
+        try:
+            _register_island(ctx)
+        except Exception:  # the island is optional: never take the hub-work tools down with it
+            pass

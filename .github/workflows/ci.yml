@@ -12,10 +12,14 @@ jobs:
       - run: cargo test
   plugin:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # 3.11 = Hermes runtime on the server, 3.14 = newest (Hermes Desktop on Windows)
+        python: ["3.11", "3.14"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
+        with: { python-version: "${{ matrix.python }}" }
       - run: pip install pytest pyyaml
       - run: python -m pytest hermes-plugin/tests -q
   zellij-plugin:

@@ -414,18 +414,55 @@ def test_reloads_do_not_accumulate_atexit_handlers(reg_env):
     assert reg_env == []
 
 
-def test_real_atexit_unregister_on_unload(monkeypatch, idir):
-    """Same as above against the real atexit module (CPython `_ncallbacks` counts handlers)."""
-    import atexit
-    if not hasattr(atexit, "_ncallbacks"):
-        pytest.skip("atexit._ncallbacks is CPython-only")
-    monkeypatch.setenv("HUB_WORK_ISLAND_DIR", str(idir))
-    before = atexit._ncallbacks()
-    ctx = UnloadCtx({"island_only": True})
-    plugin.register(ctx)
-    assert atexit._ncallbacks() == before + 1
-    ctx.unloads[0]()
-    assert atexit._ncallbacks() == before
+_ATEXIT_CHILD = r'''
+import importlib.util, sys
+plugin_dir, unload = sys.argv[1], sys.argv[2] == "1"
+spec = importlib.util.spec_from_file_location(
+    "hw_child", plugin_dir + "/__init__.py", submodule_search_locations=[plugin_dir])
+mod = importlib.util.module_from_spec(spec)
+sys.modules["hw_child"] = mod
+spec.loader.exec_module(mod)
+
+
+class Ctx:
+    profile_name = "default"
+
+    def __init__(self):
+        self.hooks, self.unloads = {}, []
+
+    def get_config(self, key, default=None):
+        return {"island_only": True}.get(key, default)
+
+    def register_tool(self, *a, **k):
+        pass
+
+    def register_hook(self, name, cb):
+        self.hooks[name] = cb
+
+    def on_unload(self, cb):
+        self.unloads.append(cb)
+
+
+ctx = Ctx()
+mod.register(ctx)
+ctx.hooks["on_human_input_request"](kind="approval", request_id="ab" * 16,
+                                     session_id="20261217_143900_ab12cd", platform="cli")
+if unload:
+    for cb in ctx.unloads:
+        cb()
+'''
+
+
+@pytest.mark.parametrize("unload, file_left", [(False, False), (True, True)])
+def test_real_atexit_unregister_on_unload(tmp_path, unload, file_left):
+    """Real interpreter exit: without unload the atexit cleanup deletes the file; after unload it
+    must not run (the handler was unregistered). Behavioural on purpose: `atexit._ncallbacks()`
+    only shrinks on unregister from Python 3.14, so counting handlers fails on 3.11-3.13."""
+    idir = tmp_path / "island"
+    env = {**os.environ, "HUB_WORK_ISLAND_DIR": str(idir)}
+    subprocess.run([sys.executable, "-c", _ATEXIT_CHILD, str(PLUGIN_DIR), "1" if unload else "0"],
+                   env=env, check=True, timeout=30)
+    assert bool(list(idir.glob("default-*.json"))) is file_left
 
 
 @pytest.mark.parametrize("ctx_cls", [FakeCtx, BrokenUnloadCtx])

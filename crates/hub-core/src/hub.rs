@@ -1644,6 +1644,27 @@ mod tests {
     }
 
     #[test]
+    fn oc_overview_jobs_cover_both_sides_and_all_worktrees() {
+        let f = fx_top("[opencode.wsl]\nurl = \"http://127.0.0.1:4096\"\n", 3, "");
+        let a = f
+            .hub
+            .create(None, "a", Side::Server, Origin::Agent)
+            .unwrap();
+        let jobs = f.hub.oc_overview_prepare().unwrap();
+        let sides: Vec<_> = jobs.iter().map(|j| (j.side, j.client.is_some())).collect();
+        assert_eq!(sides, [(Side::Wsl, true), (Side::Server, false)]);
+        assert!(jobs[0].wts.is_empty());
+        assert_eq!(jobs[1].wts.len(), 1);
+        assert_eq!(jobs[1].wts[0].id, a.worktree.id);
+        assert_eq!(jobs[1].wts[0].project, "p");
+        assert!(jobs[1].wts[0].managed);
+        // no [opencode.server]: reported as not_configured, never an error
+        let r = jobs.into_iter().nth(1).unwrap().run();
+        assert!(!r.side.configured && !r.side.up);
+        assert_eq!(r.side.error, Some(crate::opencode::OvError::NotConfigured));
+    }
+
+    #[test]
     fn zellij_layout_and_status_follow_hub_state() {
         let f = fx_with(3, "watch_cmd = \"npx vitest\"\n");
         let a = f

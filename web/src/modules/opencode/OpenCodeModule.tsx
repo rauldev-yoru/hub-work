@@ -15,13 +15,20 @@ import { oc, type Decision, type OcFile, type OcMsg, type OcPerm, type OcSession
  * waits for a permission, 10 s otherwise, paused when the tab is hidden): the
  * hub reaches each side's server with one short curl per request, so there is
  * no long-lived connection to keep alive when the PC sleeps.
- * `#/opencode?side=server&dir=/abs/path` targets any directory (sandbox/tests).
+ * Deep links (re-read on `hashchange`, the router ignores the query):
+ * - `#/opencode?project=yape&sel=27&session=ses_…` opens a worktree and selects
+ *   that session (island / overview links: no disk paths in the URL).
+ * - `#/opencode?side=server&dir=/abs/path` targets any directory (sandbox/tests).
  */
-function hashTarget(): Sel | null {
+type HashSel = { project?: string; sel?: string; session?: string; side?: Sel["side"]; dir?: string };
+
+function readHash(): HashSel {
   const q = new URLSearchParams(window.location.hash.split("?")[1] ?? "");
-  const dir = q.get("dir");
-  return dir ? { dir, side: (q.get("side") as Sel["side"]) ?? "server" } : null;
+  const g = (k: string) => q.get(k) || undefined;
+  return { project: g("project"), sel: g("sel"), session: g("session"), dir: g("dir"), side: (g("side") as Sel["side"]) ?? (g("dir") ? "server" : undefined) };
 }
+
+const pickFor = (h: HashSel) => (h.dir ? "dir" : h.sel ? "hash" : "active");
 
 const fmtAgo = (ms: number | null) => {
   if (!ms) return "";
@@ -36,21 +43,45 @@ export default function OpenCodeModule() {
   const { project } = useProject();
   const toast = useToast();
   const [wts, setWts] = useState<WorktreeView[]>([]);
-  const [pick, setPick] = useState<string>(() => (hashTarget() ? "dir" : "active"));
-  const fixed = useMemo(hashTarget, []);
+  const [hash, setHash] = useState<HashSel>(readHash);
+  const [pick, setPick] = useState<string>(() => pickFor(readHash()));
+  const fixed: Sel | null = useMemo(() => (hash.dir ? { dir: hash.dir, side: hash.side ?? "server" } : null), [hash.dir, hash.side]);
   const target: Sel = useMemo(() => {
     if (pick === "dir" && fixed) return fixed;
-    if (pick !== "active" && pick !== "dir") return { project, sel: pick };
+    if (pick === "hash" && hash.sel) return { project: hash.project, sel: hash.sel };
+    if (pick !== "active" && pick !== "dir" && pick !== "hash") return { project, sel: pick };
     return {};
-  }, [pick, fixed, project]);
+  }, [pick, fixed, hash.project, hash.sel, project]);
   const tkey = JSON.stringify(target);
+  // session asked by the link: selected once it shows up in that target's list
+  const want = useRef<string | null>(hash.session ?? null);
 
   const [status, setStatus] = useState<OcStatus | null>(null);
   const [sessions, setSessions] = useState<OcSession[]>([]);
   const [perms, setPerms] = useState<OcPerm[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [sel, setSel] = useState<string | null>(null);
+  const [sel, setSel] = useState<string | null>(want.current);
+  const [loaded, setLoaded] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // bumped by a link to the SAME target (other session): forces a fresh list so
+  // the linked session is found instead of falling back to sessions[0]
+  const [nonce, setNonce] = useState(0);
+
+  // the router drops the query: a link that only changes it doesn't remount us
+  useEffect(() => {
+    const on = () => {
+      if (!window.location.hash.startsWith("#/opencode")) return;
+      const h = readHash();
+      setHash(h);
+      setPick(pickFor(h));
+      want.current = h.session ?? null;
+      if (h.session) setSel(h.session);
+      setLoaded(null);
+      setNonce((n) => n + 1);
+    };
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
+  }, []);
 
   useEffect(() => {
     if (project) api.list(project).then((l) => setWts(l.worktrees.filter((w) => w.managed || w.active))).catch(() => {});
@@ -63,12 +94,14 @@ export default function OpenCodeModule() {
       if (!st.up || !st.target.dir) {
         setSessions([]);
         setPerms([]);
+        setLoaded(tkey);
         setError(null);
         return;
       }
       const r = await oc.sessions(target);
       setSessions(r.sessions);
       setPerms(r.permissions);
+      setLoaded(tkey);
       setError(null);
     } catch (e) {
       setError(errText(e));
@@ -81,12 +114,23 @@ export default function OpenCodeModule() {
     load();
     const t = setInterval(() => document.visibilityState === "visible" && load(), hot ? 3000 : 10000);
     return () => clearInterval(t);
-  }, [load, hot]);
+  }, [load, hot, nonce]);
 
   useEffect(() => {
+    const w = want.current;
+    if (w) {
+      if (sessions.some((s) => s.id === w)) {
+        want.current = null;
+        if (sel !== w) setSel(w);
+        return;
+      }
+      // keep waiting until this target's list is in; then fall back
+      if (loaded !== tkey) return;
+      want.current = null;
+    }
     if (sessions.length && !sessions.some((s) => s.id === sel)) setSel(sessions[0].id);
     if (!sessions.length) setSel(null);
-  }, [sessions, sel]);
+  }, [sessions, sel, loaded, tkey]);
 
   const run = async (label: string, f: () => Promise<unknown>) => {
     setBusy(true);
@@ -114,6 +158,11 @@ export default function OpenCodeModule() {
               <select value={pick} onChange={(e) => setPick(e.target.value)} className="h-10 max-w-56 bg-transparent font-medium outline-none" aria-label="Worktree">
                 <option value="active">Activo</option>
                 {fixed && <option value="dir">{fixed.dir?.split("/").slice(-1)[0]} ({fixed.side})</option>}
+                {hash.sel && (
+                  <option value="hash">
+                    #{hash.sel} {wts.find((w) => String(w.id) === hash.sel && (!hash.project || hash.project === project))?.branch ?? hash.project ?? ""} (enlace)
+                  </option>
+                )}
                 {wts.map((w) => (
                   <option key={w.id} value={String(w.id)}>
                     #{w.id} {w.branch ?? w.path} ({w.side})

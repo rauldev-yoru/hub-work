@@ -36,6 +36,19 @@ Unit systemd de usuario (`deploy/hub-server.service`), escucha en `127.0.0.1:879
 | DELETE | `/api/projects/{p}/worktrees/{sel}?force=&discard=` | dry run sin `force` |
 | POST | `/api/projects/{p}/worktrees/{sel}/validate` | arranca en segundo plano → `{report_id, status: running}` |
 | GET | `/api/projects/{p}/worktrees/{sel}/report` | último reporte (`running`/`ok`/`fail`/`interrupted`) |
+| GET | `/api/opencode/overview[?fresh=1]` | sesiones OpenCode activas de todos los lados → worktree (ver abajo) |
+
+### `GET /api/opencode/overview` (isla / homelab-hub)
+
+Vista global de solo lectura: cada sesión **activa** (`/api/session/active`) de cada lado con `[opencode.<lado>]`, mapeada al worktree cuyo path es su directorio (match exacto, mismo lado). Máximo 2 ssh por lado (`/session/active`, y un script con `/session/{id}` + `/session/{id}/permission` por id; tope 20 sesiones → `truncated`). Sin auth, como el resto del hub.
+
+- `sides[]`: `{side, configured, up, error, checked_at, took_ms, truncated, partial}`; `error` es un código: `offline | down | timeout | auth | not_configured | error`. Lado sin config → `not_configured` (nunca 500). `partial` (bool, siempre presente): el lado respondió (`up:true`) pero a alguna sesión listada le faltó `/session/{id}` o `/permission` (lookup fallido, timeout o la ronda 2 entera falló) → su estado/pendientes pueden estar incompletos; un consumidor no debe tratarlo como dato limpio.
+- Ronda 2 con tope global de 12 s: cada curl recibe `min(5, restante)`; lo que ya no cabe sale como curl 28 / http 000 (→ `partial`).
+- `sessions[]`: `{side, session, project, worktree_id, managed, state: running|waiting, pending, updated}`; worktree externo → `managed:false`, sin `worktree_id`; dir desconocido → también sin `project`.
+- `permissions[]`: `{side, id, session, project, worktree_id, action}`.
+- **Nunca** títulos, directorios, `resources`, `save` ni mensajes.
+- Cache 5 s (`cached:true`), `?fresh=1` salta el TTL pero nunca un resultado de menos de 2 s, refresh *single-flight* (mientras corre uno, los demás reciben el anterior), lado `offline` (ssh 255) sin reintento por 30 s. Sin trabajo de fondo: solo corre si alguien pide.
+- Link a una sesión (web): `#/opencode?project=<p>&sel=<worktree_id>&session=<ses_…>` (solo worktrees gestionados). Sigue valiendo `#/opencode?side=<lado>&dir=<path>`; el módulo relee el hash en `hashchange`.
 
 ## Plugin de Hermes (`hermes-plugin/hub-work`)
 

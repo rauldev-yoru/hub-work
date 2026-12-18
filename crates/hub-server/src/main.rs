@@ -12,7 +12,7 @@ use hub_core::{
     hub::{Hub, PromoteJob, ValidateJob, ValidateStart},
     model::{Origin, Side},
     monitor::{HookEnd, HookStart, ScanResult, SliceUsage},
-    opencode::{Decision, Oc},
+    opencode::{Decision, Oc, OverviewCache},
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -977,6 +977,35 @@ async fn oc_open_pc(
     .await
 }
 
+/// Process-wide overview cache (TTL 5 s, single flight, 30 s offline backoff).
+fn ov() -> &'static OverviewCache {
+    static C: OnceLock<OverviewCache> = OnceLock::new();
+    C.get_or_init(OverviewCache::default)
+}
+
+#[derive(Deserialize, Default)]
+struct OvQ {
+    #[serde(default)]
+    fresh: Option<String>,
+}
+
+/// Every active OpenCode session of every side, mapped to hub worktrees
+/// (island / homelab-hub). Read-only, no titles/paths/resources: no auth,
+/// like the rest of the hub. `?fresh=1` skips the 5 s cache, but never one
+/// younger than 2 s (rate limit: the route is open to the tailnet).
+async fn oc_overview(State(h): State<Shared>, Query(q): Query<OvQ>) -> ApiResult {
+    let fresh = matches!(q.fresh.as_deref(), Some("1" | "true"));
+    let v = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
+        let o = ov().get(fresh, || {
+            let hub = h.lock().map_err(|_| anyhow::anyhow!("hub lock poisoned"))?;
+            hub.oc_overview_prepare()
+        })?;
+        Ok(serde_json::to_value(o)?)
+    })
+    .await??;
+    Ok(Json(v))
+}
+
 async fn active(State(h): State<Shared>) -> ApiResult {
     blocking(h, |h| h.where_()).await
 }
@@ -1038,6 +1067,7 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/activity/hook/end", post(hook_end))
         .route("/api/activity/reports/{id}/log", get(report_log))
         .route("/api/opencode/status", get(oc_status))
+        .route("/api/opencode/overview", get(oc_overview))
         .route("/api/opencode/ensure", post(oc_ensure))
         .route("/api/opencode/sessions", get(oc_sessions).post(oc_new))
         .route("/api/opencode/sessions/{id}", get(oc_session))
@@ -1186,5 +1216,36 @@ mod tests {
         assert!(require_action(&h).is_err());
         h.insert("x-hub-action", "1".parse().unwrap());
         assert!(require_action(&h).is_ok());
+    }
+    #[tokio::test]
+    async fn overview_without_opencode_config_answers_not_configured() {
+        let d = std::env::temp_dir().join(format!("hub-ov-test-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let cfg = Config::parse(&format!(
+            "[projects.x.server]\nrepo_path = \"/r\"\nworktree_root = {:?}\nport_base = 1\n",
+            d.join("wt")
+        ))
+        .unwrap();
+        let hub: Shared = Arc::new(Mutex::new(Hub::new(cfg, &d).unwrap()));
+        let Json(v) = oc_overview(
+            State(hub),
+            Query(OvQ {
+                fresh: Some("1".into()),
+            }),
+        )
+        .await
+        .map_err(|e| e.0)
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&d);
+        let sides = v["sides"].as_array().unwrap();
+        assert_eq!(sides.len(), 2);
+        for s in sides {
+            assert_eq!(s["configured"], false);
+            assert_eq!(s["error"], "not_configured");
+            assert_eq!(s["partial"], false, "contract: always present");
+        }
+        assert_eq!(v["sessions"], json!([]));
+        assert_eq!(v["permissions"], json!([]));
+        assert_eq!(v["cached"], false);
     }
 }

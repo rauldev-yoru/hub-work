@@ -15,6 +15,12 @@ max_heavy_jobs = 2
 changesets_keep = 20
 changesets_max_days = 30
 
+# Host names hub-server accepts besides loopback (DNS-rebinding guard; other Hosts → 403).
+# 127.0.0.1/localhost/[::1] with the listen port are always allowed. Add the exact
+# `tailscale serve` name + https port (tailscale forwards the client's Host unchanged).
+# No port = scheme default (matches :80/:443). Hot-reloaded.
+allowed_hosts = ["myhost.tailnet-name.ts.net:8796"]
+
 [projects.yape]
 max_worktrees = 10
 # readonly (default): the server clone can't commit/push — push URL DISABLED + failing pre-commit

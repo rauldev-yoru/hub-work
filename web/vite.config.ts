@@ -33,5 +33,6 @@ function excalidrawFonts(): Plugin {
 export default defineConfig({
   plugins: [react(), tailwindcss(), excalidrawFonts()],
   build: { outDir: "dist", emptyOutDir: true },
-  server: { proxy: { "/api": "http://127.0.0.1:8795" } },
+  // changeOrigin: hub-server only accepts known Host names (loopback:8795 by default)
+  server: { proxy: { "/api": { target: "http://127.0.0.1:8795", changeOrigin: true } } },
 });

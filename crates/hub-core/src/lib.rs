@@ -4,6 +4,7 @@ pub mod base;
 pub mod config;
 pub mod exec;
 pub mod git;
+pub mod hosts;
 pub mod hub;
 pub mod model;
 pub mod monitor;

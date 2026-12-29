@@ -22,6 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod host;
 mod pizarra;
 mod proxy;
 
@@ -1011,7 +1012,8 @@ async fn active(State(h): State<Shared>) -> ApiResult {
     blocking(h, |h| h.where_()).await
 }
 
-pub fn router(hub: Shared) -> Router {
+/// Every route (API, proxy, Pizarra, static web) sits behind the Host allowlist.
+pub fn router(hub: Shared, hosts: host::HostGuard) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/projects", get(projects))
@@ -1088,6 +1090,7 @@ pub fn router(hub: Shared) -> Router {
         .fallback_service(tower_http::services::ServeDir::new(web_dir()).fallback(
             tower_http::services::ServeFile::new(web_dir().join("index.html")),
         ))
+        .layer(axum::middleware::from_fn_with_state(hosts, host::check))
 }
 
 fn web_dir() -> PathBuf {
@@ -1110,6 +1113,9 @@ async fn main() -> anyhow::Result<()> {
         .unwrap_or_else(|| home().join(".local/state/hub-work"));
     let addr = std::env::var("HUB_WORK_ADDR").unwrap_or_else(|_| "127.0.0.1:8795".into());
     let hub = Hub::new(Config::load(&cfg)?, &state)?;
+    // bind first: the Host allowlist derives its loopback names from the real port
+    let l = tokio::net::TcpListener::bind(&addr).await?;
+    let hosts = host::HostGuard::new(l.local_addr()?.port(), &hub.cfg.allowed_hosts);
     // runs live in this process: any left `running` died with the previous one
     let n = hub.state.interrupt_running()?;
     if n > 0 {
@@ -1134,6 +1140,7 @@ async fn main() -> anyhow::Result<()> {
     {
         let h = shared.clone();
         let path = cfg.clone();
+        let hosts = hosts.clone();
         tokio::task::spawn_blocking(move || {
             let mtime = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
             let mut last = mtime(&path);
@@ -1146,6 +1153,7 @@ async fn main() -> anyhow::Result<()> {
                 last = now;
                 match Config::load(&path) {
                     Ok(c) => {
+                        hosts.set(&c.allowed_hosts);
                         if let Ok(mut hub) = h.lock() {
                             hub.cfg = c;
                             eprintln!("config reloaded from {}", path.display());
@@ -1195,8 +1203,7 @@ async fn main() -> anyhow::Result<()> {
         let h = shared.clone();
         std::thread::spawn(move || ai_worker(h));
     }
-    let app = router(shared);
-    let l = tokio::net::TcpListener::bind(&addr).await?;
+    let app = router(shared, hosts);
     eprintln!("hub-server listening on http://{addr}");
     axum::serve(l, app)
         .with_graceful_shutdown(async {

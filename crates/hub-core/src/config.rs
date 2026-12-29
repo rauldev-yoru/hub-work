@@ -30,6 +30,11 @@ pub struct Config {
     /// VS Code CLI of Raul's PC, run on the WSL side through interop ("Abrir en PC")
     #[serde(default = "default_pc_code")]
     pub pc_code: String,
+    /// extra `host[:port]` names hub-server accepts in `Host` (DNS-rebinding
+    /// guard), e.g. the `tailscale serve` name; loopback names for the listen
+    /// port are always allowed (`hosts::HostAllowlist`)
+    #[serde(default)]
+    pub allowed_hosts: Vec<String>,
     #[serde(default)]
     pub projects: BTreeMap<String, ProjectCfg>,
     /// Zellij layouts + status plugin (`hw layout`)
@@ -304,6 +309,7 @@ impl Config {
         if cfg.max_heavy_jobs == 0 {
             bail!("max_heavy_jobs must be >= 1");
         }
+        crate::hosts::validate(&cfg.allowed_hosts)?;
         for (name, p) in &cfg.projects {
             if p.max_worktrees == 0 {
                 bail!("project '{name}': max_worktrees must be >= 1");

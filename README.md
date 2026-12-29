@@ -28,6 +28,16 @@ Todos aceptan `--json`. Config: `~/.config/hub-work/config.toml` (ejemplo en `ex
 
 Unit systemd de usuario (`deploy/hub-server.service`), escucha en `127.0.0.1:8795`.
 
+**Allowlist de `Host` (anti DNS-rebinding).** Toda ruta (API, web estática, `/api/homelab/*`, Pizarra) exige que el `Host` (o la authority de la URI) esté permitido; si no → `403 {error, code: "host_not_allowed"}` y un `warn: host not allowed: "<host>"` en el journal. Siempre permitidos: `127.0.0.1:<puerto>`, `localhost:<puerto>` y `[::1]:<puerto>` del puerto real de escucha (plugin, homelab-hub e instancias dev con su `HUB_WORK_ADDR` funcionan sin config). Nombres públicos solo por config, clave global `allowed_hosts` (se recarga en caliente; una entrada inválida rechaza el archivo y se mantiene la config anterior):
+
+```toml
+allowed_hosts = ["myhost.tailnet-name.ts.net:8796"]   # nombre de `tailscale serve`
+```
+
+Comparación exacta de `host[:puerto]` sin mayúsculas/minúsculas, sin comodines; IPv6 entre corchetes. Sin puerto = puerto por defecto del esquema: equivale a `:80` o `:443` del otro lado. Sin `Host` o `Host` duplicado → 403. `tailscale serve` reenvía el `Host` del cliente tal cual (`<nombre-magicdns>:<puerto https>`), así que hay que listar ese nombre con su puerto.
+
+**Peticiones de otro origen.** El mismo middleware rechaza los métodos no seguros (todo salvo GET/HEAD/OPTIONS) que traen `Sec-Fetch-Site` con un valor distinto de `same-origin` → `403 {error: "Solicitud bloqueada: petición de otro origen", code: "cross_site"}` (un POST "simple" desde otra página no pasa por preflight). Sin la cabecera pasa: urllib (plugin, crons, homelab-hub), curl (`hwz-pick`) y el plugin de Zellij no la envían; la web solo hace fetch relativos (`same-origin`). Los `warn` de rechazo (host y cross-site) salen como máximo 1 por segundo, con `(+N suppressed)`.
+
 | Método | Ruta | |
 |---|---|---|
 | GET | `/api/health`, `/api/projects`, `/api/active` | |

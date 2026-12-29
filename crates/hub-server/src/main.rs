@@ -22,6 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod pizarra;
 mod proxy;
 
 type Shared = Arc<Mutex<Hub>>;
@@ -1081,6 +1082,7 @@ pub fn router(hub: Shared) -> Router {
         .route("/api/opencode/vcs", get(oc_vcs))
         .route("/api/opencode/permissions", get(oc_permissions))
         .route("/api/opencode/permissions/{rid}/reply", post(oc_reply))
+        .merge(pizarra::router())
         .with_state(hub)
         .merge(proxy::router(&proxy::upstream_from_env()))
         .fallback_service(tower_http::services::ServeDir::new(web_dir()).fallback(

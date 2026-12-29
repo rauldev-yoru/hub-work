@@ -41,6 +41,9 @@ pub struct Config {
     /// OpenCode v2 servers per side (`[opencode.server]` / `[opencode.wsl]`)
     #[serde(default)]
     pub opencode: crate::opencode::OpenCodeCfg,
+    /// Pizarra (whiteboard → Windows PC through enishi); absent = not configured
+    #[serde(default)]
+    pub pizarra: Option<crate::pizarra::PizarraCfg>,
 }
 
 fn default_pc_code() -> String {
@@ -308,6 +311,9 @@ impl Config {
             if p.server.is_none() && p.wsl.is_none() {
                 bail!("project '{name}': needs at least one side (server or wsl)");
             }
+        }
+        if let Some(p) = &cfg.pizarra {
+            p.validate()?;
         }
         Ok(cfg)
     }

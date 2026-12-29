@@ -1,5 +1,5 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from "react";
-import { Activity, Bot, Code2, FolderGit2, Gauge, Library, ListChecks, type LucideIcon } from "lucide-react";
+import { Activity, Bot, Code2, FolderGit2, Gauge, Library, ListChecks, PenLine, type LucideIcon } from "lucide-react";
 import { WorkStatus, SystemStatus, ServicesStatus } from "./tileStatus";
 import { ActivityStatus } from "./activity/ActivityIndicator";
 
@@ -17,6 +17,8 @@ export interface ModuleDef {
   hue: string;
   component?: LazyExoticComponent<ComponentType>;
   status?: ComponentType;
+  /** Full-screen work area (canvas): no page animation, no floating status chips. */
+  fullscreen?: boolean;
 }
 
 export const MODULES: ModuleDef[] = [
@@ -36,6 +38,15 @@ export const MODULES: ModuleDef[] = [
     icon: Code2,
     hue: "#22d3ee",
     component: lazy(() => import("./opencode/OpenCodeModule")),
+  },
+  {
+    id: "pizarra",
+    title: "Pizarra",
+    subtitle: "Bocetos y capturas anotadas → portapapeles de la PC",
+    icon: PenLine,
+    hue: "#f472b6",
+    component: lazy(() => import("./pizarra/PizarraModule")),
+    fullscreen: true,
   },
   {
     id: "actividad",

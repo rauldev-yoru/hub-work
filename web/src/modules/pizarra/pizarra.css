@@ -1,0 +1,101 @@
+/*
+ * Pizarra: Excalidraw runs with theme="light" so the CANVAS is WYSIWYG (no
+ * `--theme-filter` invert on the canvas, no image pre-filter: what you see is
+ * what "Enviar a PC" exports). Only the UI chrome is themed dark here, with the
+ * hub's tokens (index.css @theme: surfaces + purple accent), by overriding
+ * Excalidraw's documented CSS custom properties.
+ *
+ * Scope: `.pizarra-ui .excalidraw` = the editor and every popover portaled inside
+ * it; `.excalidraw.excalidraw-modal-container` = Excalidraw's own modals (Mermaid
+ * dialog, help…), which it portals to <body> outside our wrapper — that class
+ * only exists while this module's Excalidraw is mounted, and this file only
+ * loads with the Board chunk. Nothing here affects canvas rendering (no filters,
+ * --color-selection untouched).
+ */
+.pizarra-ui .excalidraw,
+.excalidraw.excalidraw-modal-container {
+  color-scheme: dark;
+
+  /* surfaces */
+  --island-bg-color: #1b1a24; /* surface-2: toolbars, properties panel, popovers */
+  --default-bg-color: #13121a; /* surface */
+  --popup-secondary-bg-color: #262433; /* surface-3 */
+  --overlay-bg-color: rgba(11, 10, 16, 0.72); /* bg behind modals */
+  --sidebar-border-color: #2a2836;
+  --dialog-border-color: #2a2836; /* line */
+  --default-border-color: #2a2836;
+  --color-surface-lowest: #0b0a10; /* bg */
+  --color-surface-mid: #13121a;
+  --color-surface-low: #1b1a24;
+  --color-surface-high: #262433; /* hover / active button bg */
+  --color-border-outline: #9d9bad;
+  --color-border-outline-variant: #2a2836;
+
+  /* text + icons */
+  --color-on-surface: #eeedf5; /* ink (also --text-primary-color, --icon-fill-color) */
+  --text-primary-color: #eeedf5;
+  --icon-fill-color: #eeedf5;
+  --color-icon-white: #ffffff;
+  --popup-text-color: #eeedf5;
+  --popup-text-inverted-color: #13121a;
+  --keybinding-color: #9d9bad; /* muted */
+  --link-color: #c4b5fd;
+
+  /* inputs (hex field, Mermaid textarea, font size…) */
+  --input-bg-color: #13121a;
+  --input-border-color: #2a2836;
+  --input-hover-bg-color: #1b1a24;
+  --input-label-color: #eeedf5;
+  --dropdown-icon: url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="292.4" height="292.4" viewBox="0 0 292 292"><path fill="%239d9bad" d="M287 197L159 69c-4-3-8-5-13-5s-9 2-13 5L5 197c-3 4-5 8-5 13s2 9 5 13c4 4 8 5 13 5h256c5 0 9-1 13-5s5-8 5-13-1-9-5-13z"/></svg>');
+
+  /* purple accent (selected tool, primary buttons, focus) */
+  --color-primary: #8b5cf6;
+  --color-primary-darker: #7c3aed;
+  --color-primary-darkest: #6d28d9;
+  --color-primary-hover: #7c3aed;
+  --color-primary-light: #2e2448; /* selected tool / active option bg */
+  --color-primary-light-darker: #3a2d5c;
+  --color-brand-hover: #a78bfa;
+  --color-brand-active: #c4b5fd;
+  --color-surface-primary-container: #2e2448;
+  --color-on-primary-container: #ede9fe;
+  --focus-highlight-color: #8b5cf6;
+  --select-highlight-color: #a78bfa;
+  --color-slider-track: #3a2d5c;
+  --color-slider-thumb: #c4b5fd;
+
+  /* gray scale flipped for dark chrome (Excalidraw uses it for borders, muted
+     text, keybinding hints and separators) */
+  --color-gray-10: #1b1a24;
+  --color-gray-20: #262433;
+  --color-gray-30: #2a2836;
+  --color-gray-40: #5c5a6e;
+  --color-gray-50: #7a788c;
+  --color-gray-60: #9d9bad;
+  --color-gray-70: #b8b6c6;
+  --color-gray-80: #d6d5e0;
+  --color-gray-85: #e2e1ea;
+  --color-gray-90: #eeedf5;
+  --color-gray-100: #f5f4fa;
+  --button-gray-1: #262433;
+  --button-gray-2: #2a2836;
+  --button-gray-3: #3a384a;
+  --scrollbar-thumb: #3a384a;
+  --scrollbar-thumb-hover: #5c5a6e;
+
+  /* status */
+  --button-destructive-bg-color: #4c1d27;
+  --button-destructive-color: #fda4af;
+  --button-special-active-bg-color: #12301f;
+  --color-danger-background: #3b1720;
+  --color-danger-icon-background: #4c1d27;
+  --color-danger-text: #fecdd3;
+  --color-danger-color: #fecdd3;
+  --color-danger-icon-color: #fecdd3;
+  --color-warning: #3d300f;
+  --color-warning-color: #fde68a;
+  --color-warning-icon-color: #fde68a;
+  --color-text-warning: #fde68a;
+  --color-success: #12301f;
+  --color-success-text: #6ee7b7;
+}

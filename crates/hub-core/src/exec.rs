@@ -55,13 +55,13 @@ fn run_with_input(mut cmd: Command, input: &[u8]) -> std::io::Result<std::proces
         .stderr(Stdio::piped())
         .spawn()?;
     let mut stdin = child.stdin.take().expect("piped stdin");
-    let data = input.to_vec();
-    let writer = std::thread::spawn(move || {
-        let _ = stdin.write_all(&data);
-    });
-    let out = child.wait_with_output()?;
-    let _ = writer.join();
-    Ok(out)
+    // scoped writer thread borrows `input` (no copy of large payloads)
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            let _ = stdin.write_all(input);
+        });
+        child.wait_with_output()
+    })
 }
 
 fn to_output(o: std::process::Output) -> Output {

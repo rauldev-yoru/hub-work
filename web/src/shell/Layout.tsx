@@ -13,12 +13,15 @@ const items = [{ id: "", title: "Inicio", icon: House }, ...LIVE.map((m) => ({ i
  */
 export function Layout({ route, children }: { route: string; children: React.ReactNode }) {
   const current = route.split("/")[1] ?? "";
+  const fullscreen = LIVE.some((m) => m.id === current && m.fullscreen);
   return (
     <div className="min-h-dvh md:pl-24">
-      <div className="fixed top-3 right-3 z-50 flex items-center gap-2">
-        <UnlockChip />
-        {current !== "actividad" && <ActivityIndicator />}
-      </div>
+      {!fullscreen && (
+        <div className="fixed top-3 right-3 z-50 flex items-center gap-2">
+          <UnlockChip />
+          {current !== "actividad" && <ActivityIndicator />}
+        </div>
+      )}
       <nav className="fixed inset-y-0 left-0 z-40 hidden w-24 flex-col items-center gap-2 border-r border-line bg-surface/80 py-5 backdrop-blur md:flex">
         <Link to="/" className="mb-4 grid size-12 place-items-center rounded-2xl bg-accent font-display text-lg font-bold text-white shadow-[0_8px_30px_-8px_var(--color-accent)]" aria-label="Homelab">
           H

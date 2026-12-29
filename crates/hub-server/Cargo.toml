@@ -17,3 +17,6 @@ axum.workspace = true
 tokio.workspace = true
 tower-http = { version = "0.6", features = ["fs"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

@@ -130,3 +130,28 @@ password_file = "~/.config/hub-work/opencode.pw"   # 0600, same value as ~/.conf
 bin = "~/.opencode/bin/opencode"
 start = "systemctl --user start opencode.service"
 launcher = "~/.local/bin/oc-attach"
+
+# Pizarra (whiteboard module): sketch on the tablet, "Enviar a PC" saves the PNG
+# in a Windows folder and puts it on the Windows clipboard, through enishi only
+# (works with WSL off). Captures come from the windows-sosa MCP service
+# published by the PC (`enishi mcp <device>/<capture_service>`). The folder is
+# created on first send and never cleaned by the hub. Optional section.
+[pizarra]
+enishi_bin = "~/.local/bin/enishi"   # absolute or ~/ (the hub-server unit has no PATH)
+device = "windows-home"              # enishi peer of the PC
+capture_service = "sosa"
+save_dir = 'C:\Users\YOU\Pictures\Bocetos'   # your Windows user; plain local folder (not OneDrive)
+default_target = "chat"
+# timeout_s = 30                     # list/capture; a send gets + 1 s per MB
+
+# clipboard formats per destination: image (PNG + Bitmap), file (FileDropList),
+# path_win (text C:\...), path_wsl (text /mnt/c/...); path_win/path_wsl exclusive
+[[pizarra.targets]]
+id = "chat"
+label = "Chat (imagen)"
+clipboard = ["image", "file"]
+
+[[pizarra.targets]]
+id = "opencode"
+label = "OpenCode (ruta WSL)"
+clipboard = ["path_wsl"]

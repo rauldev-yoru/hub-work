@@ -15,7 +15,8 @@ export default function App() {
   return (
     <Toaster>
       <Layout route={route}>
-        <div key={id} className="anim-page">
+        {/* no transform on full-screen modules: it would offset their fixed canvas */}
+        <div key={id} className={mod?.fullscreen ? undefined : "anim-page"}>
           {id === "" ? (
             <Home />
           ) : Page ? (

@@ -113,5 +113,5 @@ TOOLS = (
 MODULE = Module(
     "opencode",
     tools=TOOLS,
-    pieces=(Piece("opencode.tools", lambda inp: None, budget=120, kind="tools"),),
+    pieces=(Piece("opencode.tools", lambda inp: None, budget=120, kind="tools", source="plugin"),),
 )

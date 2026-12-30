@@ -8,12 +8,16 @@
 - island: on_human_input_request/resolved publish "agent waiting on Raul" for the Shima island
   (`island.py`).
 
-Settings: `island` (default true), `island_only` (default false: true = only the island hooks).
+Which modules a profile loads comes from the hub's profile registry (`<state>/context/<profile>.json`,
+docs/architecture.md §5), read once here; piece modes are re-read per turn (`core/context.py`).
+Settings: `registry` (default true; false = legacy: every module), `fallback_modules` (used when the
+registry file is unreadable; personal profiles set it to fail closed), `island` (default true) and
+`island_only` (default false) — the last two only remove modules.
 """
 from __future__ import annotations
 
+from .core import registry, state
 from .core.context import ProfileContext
-from .core.settings import setting
 from .core.tools import schema
 from .modules import MODULES
 
@@ -21,27 +25,19 @@ from .modules import MODULES
 TOOLS = [t for m in MODULES for t in m.tools]
 
 
-def _modules(ctx) -> tuple:
-    """Modules loaded for this profile. Settings only narrow the set (legacy vetoes, §5)."""
-    mods = MODULES
-    # island_only: true → only the island hooks (non-work profiles: no hw_* tools, no injected context)
-    if setting(ctx, "island_only", False):
-        mods = tuple(m for m in mods if m.id == "island")
-    if not setting(ctx, "island", True):
-        mods = tuple(m for m in mods if m.id != "island")
-    return mods
-
-
 def register(ctx):
-    mods = _modules(ctx)
     try:
         profile = ctx.profile_name
     except Exception:
         profile = "default"
+    load = registry.resolve(ctx, profile, state.STATE, MODULES)
+    mods = load.modules
+    # No per-tool check_fn: Hermes gates only a new session's tool list with it, never dispatch or
+    # a live session's frozen tools — removing a module needs a restart like adding one (§5).
     for m in mods:
         for t in m.tools:
             ctx.register_tool(name=t.name, toolset="hub_work", schema=schema(t), handler=t.handler)
-    pc = ProfileContext(profile, mods)
+    pc = ProfileContext(profile, mods, snapshot=load.snapshot, use_registry=load.use_registry)
     if pc.has_pieces():
         ctx.register_hook("pre_llm_call", pc.pre_llm_call)
     for m in mods:

@@ -247,6 +247,27 @@ pub fn piece(id: &str) -> Option<(&'static ModuleInfo, &'static PieceInfo)> {
         .find_map(|m| m.pieces.iter().find(|p| p.id == id).map(|p| (m, p)))
 }
 
+/// Catalog entry as JSON (`/api/modules`, `contracts/catalog.json` read by the plugin tests).
+pub fn to_json(m: &ModuleInfo) -> serde_json::Value {
+    serde_json::json!({
+        "id": m.id,
+        "title": m.title,
+        "section": m.section,
+        "requires": m.requires,
+        "agent_facing": m.agent_facing,
+        "server": m.server,
+        "tools": m.tools,
+        "pieces": m.pieces.iter().map(|p| serde_json::json!({
+            "id": p.id,
+            "default_mode": p.default_mode.as_str(),
+            "source": p.source.as_str(),
+            "file": match p.source { PieceSource::StateFile(f) => Some(f), _ => None },
+            "budget": p.budget,
+            "max_age_s": p.max_age_s,
+        })).collect::<Vec<_>>(),
+    })
+}
+
 /// Whether the module has what it needs in `cfg` (web visibility, `/api/modules`).
 /// Plugin-only and config-less modules are always configured.
 pub fn configured(id: &str, cfg: &crate::config::Config) -> bool {
@@ -321,5 +342,18 @@ mod tests {
             .collect();
         assert_eq!(manifest.len(), 22);
         assert_eq!(manifest, catalog);
+    }
+
+    /// `contracts/catalog.json` = the catalog the plugin tests compare their modules with
+    /// (tools, pieces, budgets, requires). Regenerate with `HUB_WORK_SNAPSHOT_UPDATE=1`.
+    #[test]
+    fn catalog_contract_is_current() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../contracts/catalog.json");
+        let v = serde_json::Value::Array(CATALOG.iter().map(|m| to_json(m)).collect());
+        let text = serde_json::to_string_pretty(&v).unwrap() + "\n";
+        if std::env::var("HUB_WORK_SNAPSHOT_UPDATE").as_deref() == Ok("1") {
+            std::fs::write(path, &text).unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(path).unwrap(), text);
     }
 }

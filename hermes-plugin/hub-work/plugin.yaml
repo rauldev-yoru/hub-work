@@ -41,5 +41,13 @@ config_schema:
   island_only:
     type: bool
     default: false
-    description: "Register ONLY the island hooks (no hw_*/oc_* tools, no injected context). For non-work profiles."
+    description: "Register ONLY the island hooks (no hw_*/oc_* tools, no injected context). Legacy veto: can only remove modules the registry grants."
+  registry:
+    type: bool
+    default: true
+    description: "Take this profile's modules and context pieces from the hub registry (<state>/context/<profile>.json). false = legacy: every module (rollback switch)."
+  fallback_modules:
+    type: list
+    default: null
+    description: "Modules to load when the registry file is unreadable at load (e.g. [island] for a personal profile: never work tools). Unset = the legacy set."
 requires_env: []

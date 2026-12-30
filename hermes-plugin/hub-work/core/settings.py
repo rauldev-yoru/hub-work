@@ -23,3 +23,20 @@ def setting(ctx, key: str, default: bool) -> bool:
         return flag(ctx.get_config(key, default), default)
     except Exception:
         return default
+
+
+def module_list(ctx, key: str) -> tuple | None:
+    """List setting (YAML list or "a, b" string). None = unset; anything unusable = () (fail closed)."""
+    try:
+        v = ctx.get_config(key, None)
+    except Exception:
+        return None
+    if v is None:
+        return None
+    if isinstance(v, str):
+        items = v.split(",")
+    elif isinstance(v, (list, tuple)):
+        items = [s for s in v if isinstance(s, str)]
+    else:
+        return ()
+    return tuple(s.strip() for s in items if s.strip())

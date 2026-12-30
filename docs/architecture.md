@@ -1,7 +1,8 @@
 # hub-work architecture: modules and profiles
 
-Status: **design** (phase 3 of multi-profile support). Nothing here is implemented yet
-unless a section says "today". Line references point at the code as of commit `db61ae4`.
+Status: phase 3a steps S0–S7 implemented (see §8.1 "Implementation notes" for where the code
+differs from the sketches); everything else is **design**. Line references point at the code as
+of commit `db61ae4`.
 
 **Contents:**
 1. Current state: features × layers, platform vs modules, coupling hot spots
@@ -488,8 +489,8 @@ register(ctx):
 | Registry change | Effect |
 |---|---|
 | Piece mode changes | Live, next turn (file re-read on mtime). |
-| Module removed from a profile | Pieces: live, next turn. Tools: hidden by a per-profile `check_fn` reading the cached snapshot (Hermes caches `check_fn` verdicts 30 s) — **to verify in 3a** that deferred tools honour `check_fn` in `tool_search`/`tool_call`; if not, removal needs a restart like additions. |
-| Module added to a profile | Needs plugin reload = gateway + dashboard restart (tools register at load). The registry API returns `restart_required: true`. |
+| Module removed from a profile | Pieces: live, next turn (file re-read on mtime). Tools: **need a restart** — verified in 3a (S7) that Hermes does not honour `check_fn` for this: it filters only the tool list a NEW session is built with, never `dispatch`/`tool_call`, and a live session's tools[] are frozen (see §8.1 S7 note). The plugin registers no `check_fn`. |
+| Module added to a profile | Needs plugin reload = gateway + dashboard restart (tools register at load). The registry API returns `restart_required: true` whenever the module set changes (added or removed). |
 
 **Failure policy when the registry is unreadable at load:**
 
@@ -633,6 +634,76 @@ pytest matrix), independently revertable.
   exactly the derived text (+ `modules` only when non-empty). Manual check done at S3: a throwaway
   `cfgdump` example printed `{:#?}` of `examples/config.toml`, the live config and 7 invalid files
   before and after the change — all identical (live content never committed).
+- S4: `hub-core/src/profiles.rs`. Extra error code `bad_format` (structure: TOML syntax, unknown
+  key, wrong type, `version` ≠ 1). Missing `[defaults]` in a file = unlisted profiles get nothing
+  (fail closed); missing `version`/`rev` = 1/0. `update()` (the only writer) re-reads the file,
+  checks `If-Match` against its `rev`, validates, bumps `rev`, backs up and writes; it refuses
+  (`file_invalid`) while the file is broken. `Store` (hot reload + serialized writes) lives here
+  too. Fixtures: `contracts/profiles.seed.json`, `contracts/profiles.sample.toml`.
+- S5: routes in `hub-server/src/platform.rs` — platform, NOT a catalog module (like
+  `/api/health`); 76 routes in the table. File = `profiles.toml` next to `config.toml`
+  (`HUB_WORK_PROFILES` overrides). Extra codes: `action_required`, `rev_required` (400, no/invalid
+  `If-Match`; quotes accepted), `rev_conflict`/`file_invalid` (409), `not_listed` (404, DELETE of an
+  unlisted profile). `DELETE /api/profiles/_defaults` is a 400. A vanished file at runtime keeps
+  the last good registry (+ `load_error`); only a file missing at START means seed.
+- S6: `hub-server/src/publisher.rs` (std thread + `ContextBus` channel). Every trigger recomputes
+  every file and writes only the changed ones, so `generated_at` = time the content last changed
+  (the 30 s tick does not refresh it; inline staleness uses each piece's `data_at`). Files of
+  profiles no longer listed are deleted. Registry invalid since start → the publisher never
+  writes (the previous run's files stay) instead of publishing the legacy seed. Pieces carry
+  `{id, mode}` (+ `data_at`, `data` for enabled `Inline` pieces only). `HubModule::context(piece)`
+  returns `Inline { at, data }`; `App` gained `ctx_bus`. Snapshots `contracts/context/{seed,sample}/`
+  are written by the Rust test and read by the plugin tests (`HUB_WORK_SNAPSHOT_UPDATE=1`), as is
+  `contracts/catalog.json` (tools, pieces, budgets, requires).
+- S7: `core/registry.py` + `core/context.py`. A profile reads `<profile>.json` when it exists,
+  else `_defaults.json` — at load and per turn (so an unlisted/removed profile follows `defaults`
+  live for pieces). Its own file present but invalid (bad JSON, `profile` field ≠ name) = unreadable
+  → `fallback_modules` / seed at load, last good plan per turn. Profile names outside the alphabet
+  never build a path. Loaded modules follow the file's order; `opencode` without `work` is dropped.
+  `ctx.profile_name` is `"custom"` for a HERMES_HOME outside `~/.hermes[/profiles/<n>]`: such a
+  process gets `defaults` unless `custom` is listed. Budgets: state line cut to its budget, each
+  tool signature to the tools piece budget, whole text to 4,000; logged once per piece.
+  `check_fn` verdict (Hermes `~/.hermes/hermes-agent` @ 4f19896848): `register_tool(..., check_fn)`
+  exists (`hermes_cli/plugins_context.py:560-594`) and `ToolRegistry.get_definitions` filters on it
+  with the 30 s cache (`tools/registry.py:960-975`, TTL `:211`), but `ToolRegistry.dispatch`
+  never consults it (`tools/registry.py:1020-1060`), `tool_call` resolution only rejects *core*
+  names missing from the session (`tools/deferral.py:243-252, 883-918`), `tool_search`/`tool_describe`
+  read the session's own tool list (`tools/deferral.py:741-830`), and a live session's tools[] are
+  frozen — "a still-registered tool whose check_fn merely flapped is carried forward (check_fn gates
+  exposure, never invocation)" (`agent/tool_snapshot.py:225-240`). In-process probe with Hermes' own
+  `ToolRegistry`: after `check_fn → False` the definition disappears but `dispatch` still ran the
+  handler. Verdict: removal needs a restart (D5 (b) in practice); no `check_fn` registered.
+  `scripts/plugin-dryrun.py --profile <p> [--plugin-dir D] [--state-dir D] [--settings JSON] [--now T]`
+  prints tools, hooks, events and context with a fake ctx; read-only (no bytecode, temp island dir,
+  closed API port) and works with the pre-split plugin too.
+
+#### Adding a profile / editing `profiles.toml`
+
+`~/.config/hub-work/profiles.toml` (0600, hub-owned; hand edits are reloaded within ~3 s):
+
+```toml
+version = 1
+rev = 3                        # the hub bumps it on API writes; hand edits may leave it
+[defaults]                     # every profile not listed below
+modules = ["island"]
+[profiles.default]
+modules = ["work", "opencode", "island"]
+[profiles.lean]                # example: work tools without the signing line
+modules = ["work"]
+[profiles.lean.pieces]
+"work.signing" = "never"       # or { mode = "never" }
+```
+
+- From the web/API: `PUT /api/profiles/<name>` with `X-Hub-Action: 1`, `If-Match: <rev>` (from
+  `GET /api/profiles`) and `{"modules": [...], "pieces": {...}}`; `_defaults` edits `[defaults]`;
+  `DELETE` drops a profile back to `defaults`. Never from an agent tool (D4).
+- By hand: edit, save, `curl -s localhost:8795/api/profiles` → no `load_error` (an invalid edit is
+  ignored and reported there and in the journal: `profiles reload skipped (invalid)`). Each API
+  write keeps a `.bak-<ms>` (last 10) to restore from.
+- The profile's Hermes `config.yaml` must enable the plugin; a personal profile also sets
+  `plugins.entries.hub-work.settings.fallback_modules: [island]`.
+- Piece-mode changes are live next turn. Any module change (`restart_required: true`) needs a
+  gateway + dashboard restart. Check with `scripts/plugin-dryrun.py --profile <name>`.
 
 ### 8.2 Phase 3b — codex module for the personal profile
 

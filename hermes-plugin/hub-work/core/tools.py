@@ -25,14 +25,18 @@ class PieceInput:
     now: float
     state_dir: Path
     tools: tuple = ()  # Tool entries of the module, for "tools" pieces
+    data: Any = None  # Inline pieces: the hub's data from the context file
+    data_at: float | None = None  # ... and when the hub module produced it
 
 
 @dataclass(frozen=True)
 class Piece:
     id: str  # "<module>.<name>", e.g. "work.active"
     render: Callable[[PieceInput], "str | None"]
-    budget: int  # chars (enforced from S7; recorded now)
+    budget: int  # chars of the line (tools pieces: per signature); longer → cut with "…"
     kind: str = "state"  # "state" = one line of its own | "tools" = signatures in the shared tools line
+    source: str = "state_file"  # "state_file" | "inline" | "plugin" (= hub catalog PieceSource)
+    max_age_s: int | None = None  # inline data older than this is dropped (never stale approvals)
 
 
 @dataclass(frozen=True)

@@ -18,7 +18,7 @@ MODULE = Module(
     pieces=(
         Piece("work.active", render_active, budget=800),
         Piece("work.signing", render_signing, budget=400),
-        Piece("work.tools", _tools_piece, budget=120, kind="tools"),
+        Piece("work.tools", _tools_piece, budget=120, kind="tools", source="plugin"),
     ),
     hooks={"pre_tool_call": _pre_tool_call, "post_tool_call": _post_tool_call},
 )

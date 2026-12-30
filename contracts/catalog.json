@@ -1,0 +1,132 @@
+[
+  {
+    "agent_facing": true,
+    "id": "work",
+    "pieces": [
+      {
+        "budget": 800,
+        "default_mode": "always",
+        "file": "active.json",
+        "id": "work.active",
+        "max_age_s": null,
+        "source": "state_file"
+      },
+      {
+        "budget": 400,
+        "default_mode": "always",
+        "file": "unlock_status.json",
+        "id": "work.signing",
+        "max_age_s": null,
+        "source": "state_file"
+      },
+      {
+        "budget": 120,
+        "default_mode": "always",
+        "file": null,
+        "id": "work.tools",
+        "max_age_s": null,
+        "source": "plugin"
+      }
+    ],
+    "requires": [],
+    "section": "trabajo",
+    "server": true,
+    "title": "Worktrees",
+    "tools": [
+      "hw_status",
+      "hw_use",
+      "hw_new",
+      "hw_sync",
+      "hw_rm",
+      "hw_validate",
+      "hw_report",
+      "hw_capture",
+      "hw_changeset",
+      "hw_promote",
+      "hw_open_pc",
+      "hw_activity"
+    ]
+  },
+  {
+    "agent_facing": true,
+    "id": "opencode",
+    "pieces": [
+      {
+        "budget": 120,
+        "default_mode": "always",
+        "file": null,
+        "id": "opencode.tools",
+        "max_age_s": null,
+        "source": "plugin"
+      }
+    ],
+    "requires": [
+      "work"
+    ],
+    "section": "trabajo",
+    "server": true,
+    "title": "OpenCode",
+    "tools": [
+      "oc_status",
+      "oc_sessions",
+      "oc_new",
+      "oc_prompt",
+      "oc_messages",
+      "oc_permissions",
+      "oc_reply",
+      "oc_interrupt",
+      "oc_diff",
+      "oc_open_pc"
+    ]
+  },
+  {
+    "agent_facing": true,
+    "id": "codex",
+    "pieces": [],
+    "requires": [],
+    "section": "personal",
+    "server": true,
+    "title": "Codex",
+    "tools": []
+  },
+  {
+    "agent_facing": true,
+    "id": "island",
+    "pieces": [],
+    "requires": [],
+    "section": "sistema",
+    "server": false,
+    "title": "Isla",
+    "tools": []
+  },
+  {
+    "agent_facing": false,
+    "id": "pizarra",
+    "pieces": [],
+    "requires": [],
+    "section": "sistema",
+    "server": true,
+    "title": "Pizarra",
+    "tools": []
+  },
+  {
+    "agent_facing": false,
+    "id": "zellij",
+    "pieces": [],
+    "requires": [],
+    "section": "trabajo",
+    "server": true,
+    "title": "Zellij",
+    "tools": []
+  },
+  {
+    "agent_facing": false,
+    "id": "system",
+    "pieces": [],
+    "requires": [],
+    "section": "sistema",
+    "server": true,
+    "title": "Sistema",
+    "tools": []
+  }
+]

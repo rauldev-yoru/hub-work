@@ -11,7 +11,7 @@ use axum::{
 };
 use hub_core::{
     config::Config,
-    modules::{self, PieceSource, CATALOG},
+    modules::{self, CATALOG},
     profiles::{self, ProfileError, ProfileSpec, Registry, Store},
 };
 use serde_json::{json, Map, Value};
@@ -83,24 +83,9 @@ async fn list_modules(State(p): St) -> Json<Value> {
     let mods: Vec<Value> = CATALOG
         .iter()
         .map(|m| {
-            json!({
-                "id": m.id,
-                "title": m.title,
-                "section": m.section,
-                "requires": m.requires,
-                "agent_facing": m.agent_facing,
-                "server": m.server,
-                "tools": m.tools,
-                "pieces": m.pieces.iter().map(|pc| json!({
-                    "id": pc.id,
-                    "default_mode": pc.default_mode.as_str(),
-                    "source": pc.source.as_str(),
-                    "file": match pc.source { PieceSource::StateFile(f) => Some(f), _ => None },
-                    "budget": pc.budget,
-                    "max_age_s": pc.max_age_s,
-                })).collect::<Vec<_>>(),
-                "configured": configured.get(m.id).copied().unwrap_or(true),
-            })
+            let mut v = modules::to_json(m);
+            v["configured"] = configured.get(m.id).copied().unwrap_or(true).into();
+            v
         })
         .collect();
     Json(json!({ "modules": mods }))

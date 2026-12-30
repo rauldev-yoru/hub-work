@@ -2,6 +2,7 @@
 //! registry validator and tests see every module without starting anything.
 //! Behaviour lives in hub-server (`crates/hub-server/src/modules/`); a test there
 //! keeps its `build()` list and this catalog in step.
+use crate::config::ConfigParse;
 
 /// Where the plugin gets a context piece's data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +46,9 @@ pub struct ModuleInfo {
     pub server: bool,
     /// TOML section it owns in config.toml
     pub config_key: Option<&'static str>,
+    /// parser of that section when the module claims it (two-phase parse); `None` =
+    /// the section is a typed field of the core `Config` (today: every module)
+    pub config_parse: Option<ConfigParse>,
     /// plugin tool names (catalog + validation; = plugin.yaml `provides_tools`)
     pub tools: &'static [&'static str],
     pub pieces: &'static [PieceInfo],
@@ -71,6 +75,7 @@ pub const WORK: ModuleInfo = ModuleInfo {
     server: true,
     // core keys (projects, wsl_host, ...) stay top-level; the module owns [ai] (labels)
     config_key: Some("ai"),
+    config_parse: None,
     tools: &[
         "hw_status",
         "hw_use",
@@ -112,6 +117,7 @@ pub const OPENCODE: ModuleInfo = ModuleInfo {
     agent_facing: true,
     server: true,
     config_key: Some("opencode"),
+    config_parse: None,
     tools: &[
         "oc_status",
         "oc_sessions",
@@ -136,6 +142,7 @@ pub const CODEX: ModuleInfo = ModuleInfo {
     agent_facing: true,
     server: true,
     config_key: Some("codex"),
+    config_parse: None,
     tools: &[],
     pieces: &[],
     section: "personal",
@@ -149,6 +156,7 @@ pub const ISLAND: ModuleInfo = ModuleInfo {
     agent_facing: true,
     server: false,
     config_key: None,
+    config_parse: None,
     tools: &[],
     pieces: &[],
     section: "sistema",
@@ -161,6 +169,7 @@ pub const PIZARRA: ModuleInfo = ModuleInfo {
     agent_facing: false,
     server: true,
     config_key: Some("pizarra"),
+    config_parse: None,
     tools: &[],
     pieces: &[],
     section: "sistema",
@@ -173,6 +182,7 @@ pub const ZELLIJ: ModuleInfo = ModuleInfo {
     agent_facing: false,
     server: true,
     config_key: Some("zellij"),
+    config_parse: None,
     tools: &[],
     pieces: &[],
     section: "trabajo",
@@ -186,6 +196,7 @@ pub const SYSTEM: ModuleInfo = ModuleInfo {
     agent_facing: false,
     server: true,
     config_key: None,
+    config_parse: None,
     tools: &[],
     pieces: &[],
     section: "sistema",

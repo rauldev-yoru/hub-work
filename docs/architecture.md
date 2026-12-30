@@ -622,6 +622,17 @@ pytest matrix), independently revertable.
   `pizarra.rs`, `proxy.rs`. Route table test: 73 routes (51 ex-`main.rs`, 4 pizarra, 17 codex,
   1 proxy), probed with `TRACE` → 405 + exact `Allow` (no handler runs), plus a source count of
   `.route(` calls so a new route can't skip the table.
+- S3: a claiming module sets `ModuleInfo::config_parse` (`fn(toml::Value) -> Result<ModuleCfg>`)
+  next to `config_key`; results land in `Config.modules` (getter `cfg.module::<T>(id)`). Leftover
+  top-level keys keep today's error (``unknown field `x` ``, from `deny_unknown_fields`), not a new
+  `unknown section [x]` text. Without a claimed section present, `parse` is the old single serde
+  parse byte for byte (same `Debug`, same errors with line/column); with one, the core part is
+  deserialized from the remaining table (its errors lose line/column). No module claims a
+  section yet — the typed `ai`/`zellij`/`opencode`/`pizarra`/`codex` fields stay (a test asserts
+  each catalog `config_key` has exactly one owner). `Config`'s `Debug` is hand-written to print
+  exactly the derived text (+ `modules` only when non-empty). Manual check done at S3: a throwaway
+  `cfgdump` example printed `{:#?}` of `examples/config.toml`, the live config and 7 invalid files
+  before and after the change — all identical (live content never committed).
 
 ### 8.2 Phase 3b — codex module for the personal profile
 

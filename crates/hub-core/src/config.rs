@@ -1,11 +1,37 @@
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
+use std::any::Any;
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::Path;
+use std::sync::Arc;
 
 use crate::model::Side;
+use crate::modules::ModuleInfo;
 
-#[derive(Debug, Deserialize)]
+/// Parsed config of a module that claims its own section (`ModuleInfo::config_parse`).
+pub type ModuleCfg = Arc<dyn Any + Send + Sync>;
+/// Parser of a claimed section: the raw TOML value in, the module's validated type out.
+pub type ConfigParse = fn(toml::Value) -> Result<ModuleCfg>;
+
+/// Sections claimed by modules, by module id (empty while every module section is
+/// still a typed field below).
+#[derive(Clone, Default)]
+pub struct ModuleCfgs(BTreeMap<&'static str, ModuleCfg>);
+
+impl ModuleCfgs {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl fmt::Debug for ModuleCfgs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_set().entries(self.0.keys()).finish()
+    }
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
     /// ssh host alias for the WSL side
@@ -52,6 +78,54 @@ pub struct Config {
     /// Codex desktop app bridge (personal); absent = not configured
     #[serde(default)]
     pub codex: Option<crate::codex::CodexCfg>,
+    /// sections claimed by modules through the catalog (two-phase parse, see
+    /// [`Config::parse`]); read with [`Config::module`]
+    #[serde(skip)]
+    pub modules: ModuleCfgs,
+}
+
+/// Same text as a derived `Debug` (the hub logs and tests compare it); `modules`
+/// only appears when a module claimed a section.
+impl fmt::Debug for Config {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // exhaustive on purpose: a new field fails to compile until it is printed here
+        let Config {
+            wsl_host,
+            wsl_prelude,
+            server_prelude,
+            max_heavy_jobs,
+            changesets_keep,
+            changesets_max_days,
+            pc_code,
+            allowed_hosts,
+            projects,
+            zellij,
+            ai,
+            opencode,
+            pizarra,
+            codex,
+            modules,
+        } = self;
+        let mut d = f.debug_struct("Config");
+        d.field("wsl_host", wsl_host)
+            .field("wsl_prelude", wsl_prelude)
+            .field("server_prelude", server_prelude)
+            .field("max_heavy_jobs", max_heavy_jobs)
+            .field("changesets_keep", changesets_keep)
+            .field("changesets_max_days", changesets_max_days)
+            .field("pc_code", pc_code)
+            .field("allowed_hosts", allowed_hosts)
+            .field("projects", projects)
+            .field("zellij", zellij)
+            .field("ai", ai)
+            .field("opencode", opencode)
+            .field("pizarra", pizarra)
+            .field("codex", codex);
+        if !modules.is_empty() {
+            d.field("modules", modules);
+        }
+        d.finish()
+    }
 }
 
 fn default_pc_code() -> String {
@@ -307,8 +381,40 @@ impl ProjectCfg {
 }
 
 impl Config {
+    /// Two-phase parse. Phase 1: each catalog module with a `config_parse` claims its
+    /// `config_key` section and parses/validates its own type. Phase 2: the core takes
+    /// the rest into the typed struct, which still rejects any leftover top-level key.
+    /// Without a claimed section present the file is parsed exactly as before (same
+    /// result, same error texts with line/column).
     pub fn parse(s: &str) -> Result<Self> {
-        let cfg: Config = toml::from_str(s).context("invalid config")?;
+        Self::parse_with(s, crate::modules::CATALOG)
+    }
+
+    fn parse_with(s: &str, catalog: &[&ModuleInfo]) -> Result<Self> {
+        let claims: Vec<(&'static str, &'static str, ConfigParse)> = catalog
+            .iter()
+            .filter_map(|m| Some((m.id, m.config_key?, m.config_parse?)))
+            .collect();
+        let mut table = match claims.is_empty() {
+            true => None,
+            false => toml::from_str::<toml::Table>(s).ok(),
+        };
+        let mut modules = ModuleCfgs::default();
+        if let Some(t) = table.as_mut() {
+            for (id, key, parse) in &claims {
+                if let Some(v) = t.remove(*key) {
+                    let c = parse(v).with_context(|| format!("invalid config: section [{key}]"))?;
+                    modules.0.insert(id, c);
+                }
+            }
+        }
+        let mut cfg: Config = match table {
+            Some(t) if !modules.is_empty() => {
+                toml::Value::Table(t).try_into().context("invalid config")?
+            }
+            _ => toml::from_str(s).context("invalid config")?,
+        };
+        cfg.modules = modules;
         if cfg.max_heavy_jobs == 0 {
             bail!("max_heavy_jobs must be >= 1");
         }
@@ -328,6 +434,11 @@ impl Config {
             c.validate()?;
         }
         Ok(cfg)
+    }
+
+    /// Config of a module that claimed its section (`None` = section absent).
+    pub fn module<T: Any + Send + Sync>(&self, id: &str) -> Option<&T> {
+        self.modules.0.get(id)?.downcast_ref()
     }
 
     pub fn load(path: &Path) -> Result<Self> {
@@ -468,5 +579,126 @@ node_modules = "hardlink"
         let c = Config::parse(OK).unwrap();
         assert_eq!(c.project(None).unwrap().0, "yape");
         assert!(c.project(Some("nope")).is_err());
+    }
+
+    // ── module section claiming (two-phase parse) ─────────────────────────────
+    #[derive(Debug, Deserialize, PartialEq)]
+    #[serde(deny_unknown_fields)]
+    struct DemoCfg {
+        n: u32,
+    }
+
+    fn demo_parse(v: toml::Value) -> Result<ModuleCfg> {
+        let c: DemoCfg = v.try_into()?;
+        if c.n == 0 {
+            bail!("n must be >= 1");
+        }
+        Ok(Arc::new(c))
+    }
+
+    const DEMO: ModuleInfo = ModuleInfo {
+        id: "demo",
+        title: "Demo",
+        requires: &[],
+        agent_facing: false,
+        server: true,
+        config_key: Some("demo"),
+        config_parse: Some(demo_parse),
+        tools: &[],
+        pieces: &[],
+        section: "sistema",
+    };
+
+    /// Typed sections of the core struct (module sections not migrated yet).
+    const TYPED_SECTIONS: &[&str] = &["zellij", "ai", "opencode", "pizarra", "codex"];
+
+    #[test]
+    fn claimed_section_is_parsed_by_its_module() {
+        let c = Config::parse_with(&format!("{OK}[demo]\nn = 3\n"), &[&DEMO]).unwrap();
+        assert_eq!(c.module::<DemoCfg>("demo"), Some(&DemoCfg { n: 3 }));
+        assert_eq!(
+            c.module::<String>("demo"),
+            None,
+            "typed getter checks the type"
+        );
+        assert_eq!(c.projects["yape"].wsl.as_ref().unwrap().port_base, 3100);
+        assert!(format!("{c:?}").contains("modules: {\"demo\"}"));
+        // absent section = not configured, never an error
+        let c = Config::parse_with(OK, &[&DEMO]).unwrap();
+        assert!(c.module::<DemoCfg>("demo").is_none() && c.modules.is_empty());
+        // the module validates its own type; the error names the section
+        for bad in [
+            "[demo]\nn = 0\n",
+            "[demo]\nn = \"x\"\n",
+            "[demo]\nn = 1\nm = 2\n",
+        ] {
+            let e = Config::parse_with(&format!("{OK}{bad}"), &[&DEMO]).unwrap_err();
+            assert!(format!("{e:#}").contains("section [demo]"), "{e:#}");
+        }
+    }
+
+    #[test]
+    fn leftover_sections_are_still_rejected() {
+        let unknown = format!("{OK}[nosuch]\nx = 1\n");
+        for catalog in [&[][..], &[&DEMO][..]] {
+            let e = Config::parse_with(&unknown, catalog).unwrap_err();
+            assert!(format!("{e:#}").contains("unknown field `nosuch`"), "{e:#}");
+        }
+        // with a claimed section present the rest is still strict
+        let e = Config::parse_with(&format!("{OK}[demo]\nn = 1\n[nosuch]\nx = 1\n"), &[&DEMO])
+            .unwrap_err();
+        assert!(format!("{e:#}").contains("unknown field `nosuch`"), "{e:#}");
+        let e =
+            Config::parse_with(&format!("bogus = 1\n[demo]\nn = 1\n{OK}"), &[&DEMO]).unwrap_err();
+        assert!(format!("{e:#}").contains("unknown field `bogus`"), "{e:#}");
+        // a section nobody claims is unknown, even when it is some module's key
+        let e = Config::parse_with(&format!("{OK}[demo]\nn = 1\n"), &[]).unwrap_err();
+        assert!(format!("{e:#}").contains("unknown field `demo`"), "{e:#}");
+        // core validation still runs on the claimed path
+        let e = Config::parse_with(
+            &format!("max_heavy_jobs = 0\n[demo]\nn = 1\n{OK}"),
+            &[&DEMO],
+        )
+        .unwrap_err();
+        assert!(format!("{e:#}").contains("max_heavy_jobs"), "{e:#}");
+    }
+
+    /// Without claimed sections the two-phase parse IS the old single serde parse:
+    /// same Debug text (no `modules` field) and same error text (with line/column).
+    #[test]
+    fn example_config_parses_like_the_single_phase_parse() {
+        let ex = include_str!("../../../examples/config.toml");
+        let legacy: Config = toml::from_str(ex).unwrap();
+        for catalog in [crate::modules::CATALOG, &[&DEMO][..]] {
+            let c = Config::parse_with(ex, catalog).unwrap();
+            assert_eq!(format!("{c:?}"), format!("{legacy:?}"));
+            assert_eq!(format!("{c:#?}"), format!("{legacy:#?}"));
+            assert!(!format!("{c:?}").contains(", modules: "));
+        }
+        let bad = format!("{OK}allowed_hosts = [\"x\"]\n");
+        let legacy = toml::from_str::<Config>(&bad).unwrap_err().to_string();
+        let e = Config::parse(&bad).unwrap_err();
+        assert!(
+            format!("{e:#}").contains(&legacy) && legacy.contains("TOML parse error at line"),
+            "{e:#}"
+        );
+    }
+
+    #[test]
+    fn every_module_section_has_one_owner() {
+        for m in crate::modules::CATALOG {
+            let Some(k) = m.config_key else { continue };
+            assert_eq!(
+                TYPED_SECTIONS.contains(&k),
+                m.config_parse.is_none(),
+                "[{k}] of {} must be a typed core field XOR claimed by the module",
+                m.id
+            );
+        }
+        for k in TYPED_SECTIONS {
+            assert!(crate::modules::CATALOG
+                .iter()
+                .any(|m| m.config_key == Some(k)));
+        }
     }
 }

@@ -1,0 +1,12 @@
+{
+  "checked_at": 1767131880,
+  "offline": false,
+  "gpg": {
+    "state": "unlocked",
+    "remaining_s": 3600,
+    "exact": true
+  },
+  "ssh": {
+    "state": "locked"
+  }
+}

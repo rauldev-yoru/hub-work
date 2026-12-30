@@ -1,0 +1,670 @@
+[
+ {
+  "tool": {
+   "name": "hw_status",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "hw_status",
+    "description": "List the project's worktrees (side server|wsl, branch, port, health clean/dirty/missing/offline, unpushed commits) plus the active one.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "project": {
+       "type": "string",
+       "description": "Project name (default: active project)."
+      }
+     },
+     "required": []
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "hw_use",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "hw_use",
+    "description": "Make a worktree the active context (by id or branch). Do it when Raul says he's switching to / working on a branch.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "sel": {
+       "type": "string",
+       "description": "Worktree id or branch name."
+      },
+      "project": {
+       "type": "string",
+       "description": "Project name (default: active project)."
+      }
+     },
+     "required": [
+      "sel"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "hw_new",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "hw_new",
+    "description": "Create a managed worktree for an EXISTING branch (local or origin/<branch>; never fetches). side=server: local files (readonly-clone projects like yape: validation only; normal projects: may commit/push), side=wsl: work Raul commits from his PC. Respects the per-project cap.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "branch": {
+       "type": "string"
+      },
+      "side": {
+       "type": "string",
+       "enum": [
+        "server",
+        "wsl"
+       ]
+      },
+      "origin": {
+       "type": "string",
+       "enum": [
+        "agent",
+        "raul",
+        "cron"
+       ],
+       "description": "Who asked for it (default agent)."
+      },
+      "from": {
+       "type": "string",
+       "description": "Create the branch NEW from this ref (e.g. origin/main, after `git fetch` in the server clone) when it doesn't exist yet."
+      },
+      "project": {
+       "type": "string",
+       "description": "Project name (default: active project)."
+      }
+     },
+     "required": [
+      "branch",
+      "side"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "hw_sync",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "hw_sync",
+    "description": "Rediscover worktrees on every side; unknown ones are recorded as adopted (never modified).",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "project": {
+       "type": "string",
+       "description": "Project name (default: active project)."
+      }
+     },
+     "required": []
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "hw_rm",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "hw_rm",
+    "description": "Remove a worktree (branch is kept). Without force it is a dry run. Only pass force=true after Raul explicitly approved removing that worktree. Dirty/unpushed worktrees are always refused.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "sel": {
+       "type": "string"
+      },
+      "force": {
+       "type": "boolean"
+      },
+      "project": {
+       "type": "string",
+       "description": "Project name (default: active project)."
+      }
+     },
+     "required": [
+      "sel"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "hw_validate",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "hw_validate",
+    "description": "Start the configured validation checks (e.g. tsc, lint, tests) in a worktree. Runs in the background (contained in the hub's resource slice) and returns report_id with status running, or queued + queue_position when the heavy-job limit is reached; poll hw_report until status is ok/fail.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "sel": {
+       "type": "string",
+       "description": "Worktree id or branch name."
+      },
+      "project": {
+       "type": "string",
+       "description": "Project name (default: active project)."
+      }
+     },
+     "required": [
+      "sel"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "hw_report",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "hw_report",
+    "description": "Last validation report of a worktree: status running|ok|fail|interrupted, HEAD validated, and per check exit code, duration and output tail.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "sel": {
+       "type": "string",
+       "description": "Worktree id or branch name."
+      },
+      "project": {
+       "type": "string",
+       "description": "Project name (default: active project)."
+      }
+     },
+     "required": [
+      "sel"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "hw_capture",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "hw_capture",
+    "description": "Store a worktree's uncommitted diff of tracked files as a change set (shown in the web as 'cambio listo'). Used by server cron runs after bumping deps + validating.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "sel": {
+       "type": "string",
+       "description": "Worktree id or branch name."
+      },
+      "project": {
+       "type": "string",
+       "description": "Project name (default: active project)."
+      }
+     },
+     "required": [
+      "sel"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "hw_changeset",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "hw_changeset",
+    "description": "Last change set of a worktree: files, +/- counts, base commit, promoted_to. diff=true adds the patch (first 20k chars).",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "sel": {
+       "type": "string"
+      },
+      "diff": {
+       "type": "boolean"
+      },
+      "project": {
+       "type": "string",
+       "description": "Project name (default: active project)."
+      }
+     },
+     "required": [
+      "sel"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "hw_promote",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "hw_promote",
+    "description": "'Promover a WSL': recreate a server change set as a NEW branch in a hub-managed WSL worktree, UNCOMMITTED (Raul reviews, signs, pushes). Runs in the BACKGROUND (returns changeset_id + status running; may npm ci on WSL): poll hw_changeset (promote_status running|ok|fail, promote_step, promote_message) or hw_activity. Never fetches on WSL; fails if WSL is offline, the branch/path exists, or WSL main lacks the base commit (updating main is Raul's own 'Actualizar main' button — never do it yourself). Only when Raul asks.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "sel": {
+       "type": "string",
+       "description": "Server worktree id or branch."
+      },
+      "at_base": {
+       "type": "boolean",
+       "description": "Branch from the exact base commit when it exists in WSL but main lacks it."
+      },
+      "project": {
+       "type": "string",
+       "description": "Project name (default: active project)."
+      }
+     },
+     "required": [
+      "sel"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "hw_open_pc",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "hw_open_pc",
+    "description": "'Abrir en PC': open a worktree (server or WSL side) in VS Code on Raul's Windows PC (runs the VS Code CLI through WSL interop; server worktrees open via Remote-SSH). Only when Raul asks to open something on his PC. Fails with 'PC apagada o WSL inactivo' when the PC is off — report it, don't retry.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "sel": {
+       "type": "string",
+       "description": "Worktree id or branch name."
+      },
+      "project": {
+       "type": "string",
+       "description": "Project name (default: active project)."
+      }
+     },
+     "required": [
+      "sel"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "hw_activity",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "hw_activity",
+    "description": "Heavy work in progress across worktrees (server + WSL): hub validations (running/queued with position), tsc/lint/test/build/npm-install runs and promotions detected from agent terminals or running processes, ETA progress, recent results, heavy-job slots and resource-slice usage. Use before starting heavy work or to report progress.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "full": {
+       "type": "boolean",
+       "description": "Return the raw API payload (with output tails)."
+      }
+     },
+     "required": []
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "oc_status",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "oc_status",
+    "description": "OpenCode v2 server of the worktree's side (server or WSL): up/version/url + target dir. start=true starts it when down (oc_ensure). 'PC apagada o WSL inactivo' = PC asleep: report it, don't retry.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "sel": {
+       "type": "string",
+       "description": "Worktree id or branch (default: the ACTIVE worktree; its side picks the OpenCode server)."
+      },
+      "start": {
+       "type": "boolean"
+      },
+      "project": {
+       "type": "string",
+       "description": "Project name (default: active project)."
+      }
+     },
+     "required": []
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "oc_sessions",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "oc_sessions",
+    "description": "OpenCode sessions of the worktree directory (busy/idle, last outcome, pending permission count) + pending permission requests.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "sel": {
+       "type": "string",
+       "description": "Worktree id or branch (default: the ACTIVE worktree; its side picks the OpenCode server)."
+      },
+      "project": {
+       "type": "string",
+       "description": "Project name (default: active project)."
+      }
+     },
+     "required": []
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "oc_new",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "oc_new",
+    "description": "New OpenCode session in the worktree; optional first prompt (async — then oc_prompt wait / oc_messages). Brief = WHAT to do + context; Raul reviews briefs before you send them unless he said otherwise. Tell OpenCode to run the tests and NEVER commit.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "prompt": {
+       "type": "string"
+      },
+      "agent": {
+       "type": "string",
+       "description": "e.g. build | plan"
+      },
+      "model": {
+       "type": "string",
+       "description": "provider/model"
+      },
+      "title": {
+       "type": "string"
+      },
+      "sel": {
+       "type": "string",
+       "description": "Worktree id or branch (default: the ACTIVE worktree; its side picks the OpenCode server)."
+      },
+      "project": {
+       "type": "string",
+       "description": "Project name (default: active project)."
+      }
+     },
+     "required": []
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "oc_prompt",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "oc_prompt",
+    "description": "Send a message to an OpenCode session. Returns at once unless wait=<seconds> (max 600): then waits for the run to finish and returns the last messages (done=false = still running).",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "session": {
+       "type": "string",
+       "description": "OpenCode session id (ses_…)."
+      },
+      "text": {
+       "type": "string"
+      },
+      "wait": {
+       "type": "integer"
+      },
+      "sel": {
+       "type": "string",
+       "description": "Worktree id or branch (default: the ACTIVE worktree; its side picks the OpenCode server)."
+      },
+      "project": {
+       "type": "string",
+       "description": "Project name (default: active project)."
+      }
+     },
+     "required": [
+      "session",
+      "text"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "oc_messages",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "oc_messages",
+    "description": "Last n (default 10) messages of a session, condensed: role, text, tool calls with status, run outcome.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "session": {
+       "type": "string",
+       "description": "OpenCode session id (ses_…)."
+      },
+      "n": {
+       "type": "integer"
+      },
+      "sel": {
+       "type": "string",
+       "description": "Worktree id or branch (default: the ACTIVE worktree; its side picks the OpenCode server)."
+      },
+      "project": {
+       "type": "string",
+       "description": "Project name (default: active project)."
+      }
+     },
+     "required": [
+      "session"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "oc_permissions",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "oc_permissions",
+    "description": "Pending OpenCode permission requests in the worktree (id, session, action, resources).",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "sel": {
+       "type": "string",
+       "description": "Worktree id or branch (default: the ACTIVE worktree; its side picks the OpenCode server)."
+      },
+      "project": {
+       "type": "string",
+       "description": "Project name (default: active project)."
+      }
+     },
+     "required": []
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "oc_reply",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "oc_reply",
+    "description": "Answer a permission request: once | reject (+message telling OpenCode why/what instead). NEVER 'always' on your own: it saves a permanent rule — only with Raul's explicit OK (raul_approved=true). Secrets (.env, keys): reject unless Raul says otherwise.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "request": {
+       "type": "string",
+       "description": "Permission request id (per_…)."
+      },
+      "decision": {
+       "type": "string",
+       "enum": [
+        "once",
+        "always",
+        "reject"
+       ]
+      },
+      "message": {
+       "type": "string"
+      },
+      "raul_approved": {
+       "type": "boolean"
+      },
+      "session": {
+       "type": "string",
+       "description": "OpenCode session id (ses_…)."
+      },
+      "sel": {
+       "type": "string",
+       "description": "Worktree id or branch (default: the ACTIVE worktree; its side picks the OpenCode server)."
+      },
+      "project": {
+       "type": "string",
+       "description": "Project name (default: active project)."
+      }
+     },
+     "required": [
+      "request",
+      "decision"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "oc_interrupt",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "oc_interrupt",
+    "description": "Stop the running turn of an OpenCode session.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "session": {
+       "type": "string",
+       "description": "OpenCode session id (ses_…)."
+      },
+      "sel": {
+       "type": "string",
+       "description": "Worktree id or branch (default: the ACTIVE worktree; its side picks the OpenCode server)."
+      },
+      "project": {
+       "type": "string",
+       "description": "Project name (default: active project)."
+      }
+     },
+     "required": [
+      "session"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "oc_diff",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "oc_diff",
+    "description": "Diff: of a session's changes (session=…) or of the worktree's uncommitted changes (no session; mode working|branch|committed). Secret files are redacted.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "session": {
+       "type": "string",
+       "description": "OpenCode session id (ses_…)."
+      },
+      "mode": {
+       "type": "string",
+       "enum": [
+        "working",
+        "branch",
+        "committed"
+       ]
+      },
+      "sel": {
+       "type": "string",
+       "description": "Worktree id or branch (default: the ACTIVE worktree; its side picks the OpenCode server)."
+      },
+      "project": {
+       "type": "string",
+       "description": "Project name (default: active project)."
+      }
+     },
+     "required": []
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "oc_open_pc",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "oc_open_pc",
+    "description": "'OpenCode en PC': open Windows Terminal on Raul's PC with the OpenCode TUI attached to that session in the worktree dir. Only when Raul asks. PC off = report, don't retry.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "session": {
+       "type": "string",
+       "description": "OpenCode session id (ses_…)."
+      },
+      "sel": {
+       "type": "string",
+       "description": "Worktree id or branch (default: the ACTIVE worktree; its side picks the OpenCode server)."
+      },
+      "project": {
+       "type": "string",
+       "description": "Project name (default: active project)."
+      }
+     },
+     "required": [
+      "session"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "hook": "pre_llm_call"
+ },
+ {
+  "hook": "pre_tool_call"
+ },
+ {
+  "hook": "post_tool_call"
+ },
+ {
+  "hook": "on_human_input_request"
+ },
+ {
+  "hook": "on_human_input_resolved"
+ },
+ {
+  "on_unload": 1
+ }
+]

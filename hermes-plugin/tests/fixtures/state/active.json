@@ -1,0 +1,10 @@
+{
+  "project": "demo",
+  "worktree_id": 7,
+  "branch": "feat/golden-path",
+  "side": "wsl",
+  "path": "/home/dev/demo/wt/feat-golden-path",
+  "port": 3107,
+  "host": "wsl-dev",
+  "server_clone": "readonly"
+}

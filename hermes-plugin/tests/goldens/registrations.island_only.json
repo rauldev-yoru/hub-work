@@ -1,0 +1,11 @@
+[
+ {
+  "hook": "on_human_input_request"
+ },
+ {
+  "hook": "on_human_input_resolved"
+ },
+ {
+  "on_unload": 1
+ }
+]

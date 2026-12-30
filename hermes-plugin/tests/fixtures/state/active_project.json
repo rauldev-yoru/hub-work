@@ -1,0 +1,6 @@
+{
+  "project": "demo",
+  "worktrees": {
+    "demo": 7
+  }
+}

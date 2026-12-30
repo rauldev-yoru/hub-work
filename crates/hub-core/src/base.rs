@@ -562,11 +562,11 @@ mod tests {
     #[test]
     fn key_probe_matches_only_the_github_fingerprint() {
         let out = "sshkey=/home/r/.ssh/id_rsa\nsshfp=SHA256:GCbXX\nsshagent=0\n\
-                   sshal=256 SHA256:HLx yoru@homelab (ED25519)\n";
+                   sshal=256 SHA256:HLx user@host (ED25519)\n";
         let kp = KeyProbe::parse(out);
         assert!(kp.agent_up());
         assert!(!kp.key_loaded(), "another key must not count");
-        assert_eq!(kp.others(), vec!["yoru@homelab (SHA256:HLx)".to_string()]);
+        assert_eq!(kp.others(), vec!["user@host (SHA256:HLx)".to_string()]);
         let kp = KeyProbe::parse(&format!(
             "{out}sshal=3072 SHA256:GCbXX raul rsa key (RSA)\n"
         ));

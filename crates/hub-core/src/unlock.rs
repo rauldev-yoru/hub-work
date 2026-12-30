@@ -617,14 +617,11 @@ mod tests {
         // only an unrelated key in the agent (real incident) → NOT loaded
         let other = out.replace(
             "sshal=256 SHA256:GH raul@pc (RSA)",
-            "sshal=256 SHA256:HL yoru@homelab (ED25519)",
+            "sshal=256 SHA256:HL user@host (ED25519)",
         );
         let s = parse_status(&other, true);
         assert_eq!(s.ssh.unwrap().state, "locked");
-        assert_eq!(
-            s.ssh_other_keys,
-            vec!["yoru@homelab (SHA256:HL)".to_string()]
-        );
+        assert_eq!(s.ssh_other_keys, vec!["user@host (SHA256:HL)".to_string()]);
         assert_eq!(s.ssh_key.as_deref(), Some("/h/.ssh/id_rsa"));
         // unreadable git config is reported in Spanish
         let s = parse_status(&format!("gitcfg_err=fatal: bad config\n{out}"), true);

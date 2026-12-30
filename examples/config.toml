@@ -161,3 +161,23 @@ clipboard = ["image", "file"]
 id = "opencode"
 label = "OpenCode (ruta WSL)"
 clipboard = ["path_wsl"]
+
+# Codex desktop app bridge (PERSONAL; never mixed with the work modules).
+# One shared Codex app-server on the Windows PC (supervisor in
+# deploy/windows/codex-bridge) used by the app and by the hub, reached through
+# an enishi forward (`enishi -d <device> forward codex-ws 4501 --bind 127.0.0.1`).
+# Optional section: absent = /api/codex/* answers `not_configured`.
+[codex]
+ws_url = "ws://127.0.0.1:4501"       # the forward, as seen from the server (no TLS)
+device = "windows-home"              # enishi peer: presence check before dialling + focus
+enishi_bin = "~/.local/bin/enishi"   # absolute or ~/
+# defaults for threads/turns started by the hub
+sandbox = "workspace-write"          # or "read-only"
+approval_policy = "on-request"
+approvals_reviewer = "user"
+# model = "gpt-5.5"
+# effort = "medium"
+max_wait_secs = 600                  # cap of every `wait`
+
+[codex.projects]                     # alias → absolute Windows path (`project=` in the API)
+notes = 'C:\Users\YOU\Projects\notes'

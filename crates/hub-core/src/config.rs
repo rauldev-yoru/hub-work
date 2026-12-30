@@ -49,6 +49,9 @@ pub struct Config {
     /// Pizarra (whiteboard → Windows PC through enishi); absent = not configured
     #[serde(default)]
     pub pizarra: Option<crate::pizarra::PizarraCfg>,
+    /// Codex desktop app bridge (personal); absent = not configured
+    #[serde(default)]
+    pub codex: Option<crate::codex::CodexCfg>,
 }
 
 fn default_pc_code() -> String {
@@ -320,6 +323,9 @@ impl Config {
         }
         if let Some(p) = &cfg.pizarra {
             p.validate()?;
+        }
+        if let Some(c) = &cfg.codex {
+            c.validate()?;
         }
         Ok(cfg)
     }

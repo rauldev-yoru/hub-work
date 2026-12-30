@@ -23,6 +23,7 @@ use std::{
     fmt, fs,
     io::Write,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, RwLock},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -594,6 +595,129 @@ fn prune_backups(dir: &Path, name: &str, keep: usize) {
     }
 }
 
+/// The registry a running hub serves (§3.2): what the file said last time it was valid.
+#[derive(Debug, Clone)]
+pub struct Loaded {
+    pub reg: Arc<Registry>,
+    /// `"file"` | `"seed"` (no file at start)
+    pub source: &'static str,
+    /// the file is invalid (or vanished): `reg` is the last good one
+    pub load_error: Option<String>,
+    /// false only when the file was invalid at start (no good registry yet): the
+    /// publisher then leaves the context files of the previous run alone instead of
+    /// publishing the legacy seed to every profile
+    pub publishable: bool,
+}
+
+type Sig = Option<(SystemTime, u64)>;
+
+fn sig(path: &Path) -> Sig {
+    fs::metadata(path)
+        .ok()
+        .map(|m| (m.modified().unwrap_or(UNIX_EPOCH), m.len()))
+}
+
+/// Thread-safe holder of [`Loaded`] for hub-server: hot reload on mtime/size change and
+/// serialized API writes.
+pub struct Store {
+    path: PathBuf,
+    inner: RwLock<(Loaded, Sig)>,
+    write: Mutex<()>,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Store {
+        let s = sig(path);
+        let loaded = match load(path) {
+            Ok(Some(reg)) => Loaded {
+                reg: Arc::new(reg),
+                source: "file",
+                load_error: None,
+                publishable: true,
+            },
+            Ok(None) => Loaded {
+                reg: Arc::new(Registry::seed()),
+                source: "seed",
+                load_error: None,
+                publishable: true,
+            },
+            Err(e) => Loaded {
+                reg: Arc::new(Registry::seed()),
+                source: "seed",
+                load_error: Some(e.msg),
+                publishable: false,
+            },
+        };
+        Store {
+            path: path.to_path_buf(),
+            inner: RwLock::new((loaded, s)),
+            write: Mutex::new(()),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn get(&self) -> Loaded {
+        self.inner
+            .read()
+            .map(|g| g.0.clone())
+            .unwrap_or_else(|p| p.into_inner().0.clone())
+    }
+
+    /// Re-read the file when its mtime/size changed. `Some(true)` = the registry changed
+    /// (republish), `Some(false)` = re-read with no effect, `None` = untouched. An invalid
+    /// or vanished file keeps the old registry and sets `load_error`.
+    pub fn reload_if_changed(&self) -> Option<bool> {
+        let _w = self.write.lock().unwrap_or_else(|p| p.into_inner());
+        let now = sig(&self.path);
+        let mut g = self.inner.write().unwrap_or_else(|p| p.into_inner());
+        if now == g.1 {
+            return None;
+        }
+        g.1 = now;
+        let prev = g.0.clone();
+        match load(&self.path) {
+            Ok(Some(reg)) => {
+                let changed = *prev.reg != reg || !prev.publishable || prev.source != "file";
+                g.0 = Loaded {
+                    reg: Arc::new(reg),
+                    source: "file",
+                    load_error: None,
+                    publishable: true,
+                };
+                Some(changed)
+            }
+            Ok(None) => {
+                g.0.load_error = Some(
+                    "profiles.toml ya no existe: se mantiene el último registro válido".into(),
+                );
+                Some(false)
+            }
+            Err(e) => {
+                g.0.load_error = Some(e.msg);
+                Some(false)
+            }
+        }
+    }
+
+    /// API write ([`update`]) and adopt the result right away.
+    pub fn update(&self, if_match: u64, f: impl FnOnce(&mut Registry) -> Res<()>) -> Res<Registry> {
+        let _w = self.write.lock().unwrap_or_else(|p| p.into_inner());
+        let next = update(&self.path, if_match, f)?;
+        let mut g = self.inner.write().unwrap_or_else(|p| p.into_inner());
+        g.0 = Loaded {
+            reg: Arc::new(next.clone()),
+            source: "file",
+            load_error: None,
+            publishable: true,
+        };
+        g.1 = sig(&self.path);
+        Ok(next)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -861,5 +985,50 @@ modules = ["work", "opencode", "island"]  # same as default
         let last = fs::read_to_string(baks.last().unwrap()).unwrap();
         assert!(last.contains("rev = 14"), "{last}");
         assert_eq!(load(&path).unwrap().unwrap().rev, 15);
+    }
+
+    #[test]
+    fn store_hot_reload_keeps_the_last_good_registry() {
+        let d = tmp();
+        let path = d.path().join("profiles.toml");
+        // missing at start → seed, publishable
+        let s = Store::open(&path);
+        let l = s.get();
+        assert_eq!((l.source, l.publishable, l.reg.rev), ("seed", true, 0));
+        assert_eq!(s.reload_if_changed(), None);
+        // hand-written file → adopted
+        fs::write(&path, SAMPLE).unwrap();
+        assert_eq!(s.reload_if_changed(), Some(true));
+        assert_eq!((s.get().source, s.get().reg.rev), ("file", 3));
+        assert_eq!(s.reload_if_changed(), None);
+        // invalid hand edit → old registry kept, load_error exposed
+        fs::write(&path, "[profiles.x]\nmodules = [\"opencode\"]\n").unwrap();
+        assert_eq!(s.reload_if_changed(), Some(false));
+        let l = s.get();
+        assert_eq!(l.reg.rev, 3);
+        assert!(l.load_error.as_deref().unwrap().contains("necesita"));
+        // API writes refuse to build on an invalid file
+        assert_eq!(s.update(3, |_| Ok(())).unwrap_err().code, "file_invalid");
+        // fixed → adopted, error cleared
+        fs::write(&path, SAMPLE.replace("rev = 3", "rev = 7")).unwrap();
+        assert_eq!(s.reload_if_changed(), Some(true));
+        assert_eq!((s.get().reg.rev, s.get().load_error), (7, None));
+        // an API write is adopted without waiting for the reload loop
+        s.update(7, |r| {
+            r.defaults.modules.clear();
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(s.get().reg.rev, 8);
+        assert_eq!(s.reload_if_changed(), None);
+        // a vanished file keeps the last good registry
+        fs::remove_file(&path).unwrap();
+        assert_eq!(s.reload_if_changed(), Some(false));
+        assert_eq!(s.get().reg.rev, 8);
+        assert!(s.get().load_error.is_some());
+        // invalid at start: seed served but NOT publishable
+        fs::write(&path, "garbage [").unwrap();
+        let s = Store::open(&path);
+        assert!(!s.get().publishable && s.get().load_error.is_some());
     }
 }

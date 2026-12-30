@@ -260,9 +260,23 @@ pub const ROUTES: &[(&str, &str, &[&str])] = &[
     ("/api/codex/overview", "/api/codex/overview", &["GET"]),
     ("/api/codex/events", "/api/codex/events", &["GET"]),
     ("/api/homelab/{*rest}", "/api/homelab/system", &["ANY"]),
+    // platform (S5): catalog + profile registry
+    ("/api/modules", "/api/modules", &["GET"]),
+    ("/api/profiles", "/api/profiles", &["GET"]),
+    (
+        "/api/profiles/{name}",
+        "/api/profiles/default",
+        &["GET", "PUT", "DELETE"],
+    ),
 ];
 
-fn modules(tag: &str) -> (Vec<Arc<dyn HubModule>>, std::path::PathBuf) {
+type Built = (
+    Arc<crate::platform::Platform>,
+    Vec<Arc<dyn HubModule>>,
+    std::path::PathBuf,
+);
+
+fn modules(tag: &str) -> Built {
     let d = std::env::temp_dir().join(format!("hub-routes-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
@@ -271,12 +285,17 @@ fn modules(tag: &str) -> (Vec<Arc<dyn HubModule>>, std::path::PathBuf) {
         d.join("wt")
     ))
     .unwrap();
+    let plat = Arc::new(crate::platform::Platform::new(
+        Arc::new(hub_core::profiles::Store::open(&d.join("profiles.toml"))),
+        &cfg,
+        Box::new(|| {}),
+    ));
     let app = App {
         hub: Arc::new(Mutex::new(Hub::new(cfg, &d).unwrap())),
         // nothing listens on the discard port: the proxy answers 502, never a live service
         homelab_upstream: "http://127.0.0.1:9".into(),
     };
-    (build(&app), d)
+    (plat, build(&app), d)
 }
 
 async fn trace(app: &Router, uri: &str) -> (StatusCode, String) {
@@ -311,8 +330,8 @@ fn allow_of(methods: &[&str]) -> String {
 
 #[tokio::test]
 async fn every_route_is_served_by_the_module_routers() {
-    let (mods, d) = modules("api");
-    let app = crate::api(&mods);
+    let (plat, mods, d) = modules("api");
+    let app = crate::api(&plat, &mods);
     for (pat, uri, methods) in ROUTES {
         let (st, allow) = trace(&app, uri).await;
         if methods == &["ANY"] {
@@ -331,8 +350,8 @@ async fn every_route_is_served_by_the_module_routers() {
 
 #[tokio::test]
 async fn every_route_answers_through_the_full_router() {
-    let (mods, d) = modules("full");
-    let app = crate::router(&mods, crate::host::HostGuard::new(3400, &[]));
+    let (plat, mods, d) = modules("full");
+    let app = crate::router(&plat, &mods, crate::host::HostGuard::new(3400, &[]));
     for (pat, uri, _) in ROUTES {
         let (st, _) = trace(&app, uri).await;
         assert_ne!(st, StatusCode::NOT_FOUND, "{pat}");
@@ -356,6 +375,7 @@ fn table_covers_every_route_call() {
         include_str!("modules/codex.rs"),
         include_str!("modules/system.rs"),
         include_str!("modules/mod.rs"),
+        include_str!("platform.rs"),
     ];
     let calls: usize = sources
         .iter()

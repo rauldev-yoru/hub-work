@@ -19,6 +19,7 @@ mod codex;
 mod host;
 mod modules;
 mod pizarra;
+mod platform;
 mod proxy;
 #[cfg(test)]
 mod route_table;
@@ -78,19 +79,24 @@ fn require_action(headers: &HeaderMap) -> Result<(), ApiError> {
     }
 }
 
-/// Every module router (+ the platform's own routes), without the static web
+/// Every module router + the platform's own routes, without the static web
 /// fallback and the Host guard: what `router()` serves under `/api`.
-fn api(modules: &[Arc<dyn HubModule>]) -> Router {
-    modules
-        .iter()
-        .fold(Router::new().route("/api/health", get(health)), |r, m| {
-            r.merge(m.routes())
-        })
+fn api(platform: &Arc<platform::Platform>, modules: &[Arc<dyn HubModule>]) -> Router {
+    modules.iter().fold(
+        Router::new()
+            .route("/api/health", get(health))
+            .merge(platform.routes()),
+        |r, m| r.merge(m.routes()),
+    )
 }
 
 /// Every route (API, proxy, Pizarra, static web) sits behind the Host allowlist.
-pub fn router(modules: &[Arc<dyn HubModule>], hosts: host::HostGuard) -> Router {
-    with_web(api(modules), hosts, web_dir())
+pub fn router(
+    platform: &Arc<platform::Platform>,
+    modules: &[Arc<dyn HubModule>],
+    hosts: host::HostGuard,
+) -> Router {
+    with_web(api(platform, modules), hosts, web_dir())
 }
 
 fn with_web(api: Router, hosts: host::HostGuard, web: PathBuf) -> Router {
@@ -120,6 +126,10 @@ async fn main() -> anyhow::Result<()> {
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".local/state/hub-work"));
     let addr = std::env::var("HUB_WORK_ADDR").unwrap_or_else(|_| "127.0.0.1:8795".into());
+    // profile registry: hub-owned file next to config.toml (§3.2)
+    let profiles_path = std::env::var_os("HUB_WORK_PROFILES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| cfg.with_file_name("profiles.toml"));
     let hub = Hub::new(Config::load(&cfg)?, &state)?;
     // bind first: the Host allowlist derives its loopback names from the real port
     let l = tokio::net::TcpListener::bind(&addr).await?;
@@ -142,6 +152,15 @@ async fn main() -> anyhow::Result<()> {
         Err(e) => eprintln!("change-set pruning: {e:#}"),
         _ => {}
     }
+    let store = Arc::new(hub_core::profiles::Store::open(&profiles_path));
+    if let Some(e) = store.get().load_error {
+        eprintln!("profiles registry invalid at start (seed served, context files kept): {e}");
+    }
+    let plat = Arc::new(platform::Platform::new(
+        store.clone(),
+        &hub.cfg,
+        Box::new(|| {}),
+    ));
     let shared: Shared = Arc::new(Mutex::new(hub));
     let platform = App {
         hub: shared.clone(),
@@ -149,17 +168,30 @@ async fn main() -> anyhow::Result<()> {
     };
     let modules = modules::build(&platform);
     // config.toml is re-read when it changes (`hw project add/rm`, hand edits);
-    // an invalid file is reported and the running config kept
+    // an invalid file is reported and the running config kept. Same loop for
+    // profiles.toml (invalid hand edit = old registry kept + `load_error`).
     {
         let h = shared.clone();
         let path = cfg.clone();
         let hosts = hosts.clone();
         let modules = modules.clone();
+        let plat = plat.clone();
         tokio::task::spawn_blocking(move || {
             let mtime = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
             let mut last = mtime(&path);
             loop {
                 std::thread::sleep(Duration::from_secs(3));
+                match plat.store.reload_if_changed() {
+                    Some(true) => {
+                        eprintln!("profiles reloaded from {}", plat.store.path().display())
+                    }
+                    Some(false) => {
+                        if let Some(e) = plat.store.get().load_error {
+                            eprintln!("profiles reload skipped (invalid): {e}");
+                        }
+                    }
+                    None => {}
+                }
                 let now = mtime(&path);
                 if now == last {
                     continue;
@@ -168,6 +200,7 @@ async fn main() -> anyhow::Result<()> {
                 match Config::load(&path) {
                     Ok(c) => {
                         hosts.set(&c.allowed_hosts);
+                        plat.set_config(&c);
                         for m in &modules {
                             m.on_config(&c);
                         }
@@ -186,7 +219,7 @@ async fn main() -> anyhow::Result<()> {
     for m in &modules {
         m.start(&platform);
     }
-    let app = router(&modules, hosts);
+    let app = router(&plat, &modules, hosts);
     eprintln!("hub-server listening on http://{addr}");
     axum::serve(l, app)
         .with_graceful_shutdown(async {

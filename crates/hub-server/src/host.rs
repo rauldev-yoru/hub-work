@@ -183,13 +183,18 @@ mod tests {
         ))
         .unwrap();
         let guard = super::HostGuard::new(3400, &cfg.allowed_hosts);
+        let plat = Arc::new(crate::platform::Platform::new(
+            Arc::new(hub_core::profiles::Store::open(&d.join("profiles.toml"))),
+            &cfg,
+            Box::new(|| {}),
+        ));
         let hub: Shared = Arc::new(Mutex::new(Hub::new(cfg, &d).unwrap()));
         let app = crate::modules::App {
             hub,
             homelab_upstream: "http://127.0.0.1:9".into(),
         };
         (
-            router(&crate::modules::build(&app), guard.clone()),
+            router(&plat, &crate::modules::build(&app), guard.clone()),
             guard,
             d,
         )

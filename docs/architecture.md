@@ -1,0 +1,651 @@
+# hub-work architecture: modules and profiles
+
+Status: **design** (phase 3 of multi-profile support). Nothing here is implemented yet
+unless a section says "today". Line references point at the code as of commit `db61ae4`.
+
+**Contents:**
+1. Current state: features × layers, platform vs modules, coupling hot spots
+2. Target: module contract per layer (Rust, web, Hermes plugin) + "add a module" checklist
+3. Profile registry (data model, storage, API, validation, seeding)
+4. Context pipeline (pieces, rendering, delivery with zero network per turn)
+5. Tool registration per profile (reloads, failure policy, legacy settings)
+6. Island / overview contributions
+7. Web sections contract
+8. Migration plan (phase 3a steps, then 3b / 4), risks, rollbacks
+9. Open decisions
+
+Glossary:
+
+| Term | Meaning |
+|---|---|
+| **Platform** | Shared infrastructure every module uses: config load + hot reload, state dir, exec (local/ssh), Host guard, `X-Hub-Action` guard, static web, homelab proxy, profile registry, context publisher, overview aggregator. |
+| **Module** | One feature that can span every layer (Rust core, server routes, web module, plugin tools, context pieces, island). It has a stable id (`work`, `opencode`, `codex`, `island`, ...). |
+| **Profile** | A Hermes profile (`ctx.profile_name`). The hub-work plugin is loaded once per profile in the multiplexed gateway. Work profiles: `default`, `reviewer`. Personal profiles: e.g. `<personal>` (Codex). |
+| **Context piece** | One named line of text injected by `pre_llm_call` (e.g. `work.active`, `codex.live`). Toggled per profile. |
+
+---
+
+## 1. Current state
+
+### 1.1 Features × layers
+
+`—` = the feature has nothing in that layer.
+
+| Feature | Core (`crates/hub-core/src`) | Server routes (`crates/hub-server/src`) | Web (`web/src/modules`) | Plugin tools | Plugin context / hooks | Island / overview |
+|---|---|---|---|---|---|---|
+| Projects, worktrees, active project | `hub.rs` (Hub, create/use/rm/sync/adopt, `active.json`, `active_project.json`), `state.rs`, `git.rs`, `model.rs` | `main.rs:1020-1047` (`/api/projects/*`, `/api/active*`) | `work/` (WorkModule, WorktreeCard), `lib/project.tsx` (switcher), root `api.ts` | `hw_status/use/new/sync/rm/open_pc` | `active_context_text` reads `active.json` + `active_project.json` + `hub.db` labels (`__init__.py:57-117`) | — |
+| Dev servers, update, "Abrir en PC" | `hub.rs:1013-1205` | `main.rs:192-238` | `work/WorktreeCard.tsx` | `hw_open_pc` | — | — |
+| Validation + heavy-job queue | `hub.rs:1207-1420` (ValidateJob, queue) | `main.rs:240-296` (`spawn_job`, `schedule`), scheduler task `main.rs:1174-1180` | `work/WorktreeCard.tsx` | `hw_validate`, `hw_report` | — | — |
+| Change sets + "Promover a WSL" | `hub.rs:715-1011` | `main.rs:424-467` | `work/WorktreeCard.tsx` | `hw_capture/changeset/promote` | — | — |
+| "Actualizar main" (human-only) | `base.rs` (`impl Hub` at `:473`) | `main.rs:483-535` | `work/BaseMain.tsx` | — (by design) | — | — |
+| Unlock signing / SSH (human-only) | `unlock.rs` (`impl Hub` at `:490`) | `main.rs:537-628`; probe task `main.rs:1197-1206` writes `unlock_status.json` (`main.rs:546`) | `unlock/Unlock.tsx` (chip in shell `Layout.tsx:21`, bar in WorkModule) | — (by design) | `unlock_context_text` reads `unlock_status.json` (`__init__.py:125-168`) | — |
+| Activity monitor | `activity.rs`, `monitor.rs` (`impl Hub` at `:330`) | `main.rs:298-420`; scanner task `main.rs:1181-1196`; statics `mon()` `main.rs:311` | `activity/` (module + shell chip `Layout.tsx:22`) | `hw_activity` | `pre/post_tool_call` on `terminal` (`__init__.py:245-295`) | — |
+| AI labels | `ai.rs` | `main.rs:677-775` (label routes + `ai_worker` thread `main.rs:1207-1211`, static `AI_WAKE` `:701`) | `work/WorktreeCard.tsx` | — | "About this branch" inside `work.active` | — |
+| Zellij | `zellij.rs`, `hub.rs:1470-1578`; wasm crate `crates/zellij-hub` (outside the workspace) | `main.rs:134-149, 630-675` | — | — | — | — |
+| Onboarding | `onboard.rs` | — (CLI only: `hw project add/rm/guard`) | — | — | — | — |
+| OpenCode | `opencode.rs` (`impl Hub` at `:1104`, `OverviewCache`) | `main.rs:777-1010`, static `ov()` `:984` | `opencode/` | `oc_*` (10) | listed in the tools line | `GET /api/opencode/overview` → homelab-hub `island_sources.py` (`fetch_oc_overview`) |
+| Codex (personal) | `codex.rs` (config, `Live`, normalization) | `codex.rs` (own `Codex` handle, supervisor task, `router<S>()` at `:1468`) | — (phase 4) | — (phase 3b: `cx_*`) | — (phase 3b) | `GET /api/codex/overview` exists; **not consumed yet** by homelab-hub |
+| Pizarra | `pizarra.rs` | `pizarra.rs` (`router()` at `:129`, needs `Shared`) | `pizarra/` | — (agent-agnostic by design) | — | — |
+| Homelab proxy | — | `proxy.rs` (`/api/homelab/*`) | `system/` (Sistema, Servicios) | — | — | — |
+| Island "agent waiting" | — | — | — | — | `island.py` hooks `on_human_input_request/resolved` → `<hermes root>/cache/island/<profile>-<pid>.json` | read by homelab-hub `/api/island` |
+| Host guard, `X-Hub-Action` | `hosts.rs` | `host.rs` (layer applied last, `main.rs:1095`), `require_action` `main.rs:473` | — | — | — | — |
+| Codex bridge (PC side) | — | — | — | — | — | `deploy/windows/codex-bridge/` (PowerShell supervisor) |
+
+### 1.2 Platform vs feature modules
+
+```
+                 ┌──────────────────────────── platform ────────────────────────────┐
+                 │ config load + hot reload · state dir / hub.db · exec local|ssh    │
+                 │ Host guard · X-Hub-Action · static web · homelab proxy            │
+                 │ (new) profile registry · context publisher · overview aggregator │
+                 └───────────────────────────────────────────────────────────────────┘
+   modules:  work  ·  opencode  ·  codex  ·  pizarra  ·  zellij  ·  system  ·  island
+             (work = worktrees + validation + change sets + base + unlock + activity + AI labels)
+```
+
+`work` stays one module for profile purposes: its sub-features share the `Hub`
+object and the active worktree, and Raul's profile sets name it as one unit. `opencode`
+depends on `work` (default target = active worktree). `island` is plugin-only.
+`pizarra`, `zellij`, `system` have no agent-facing parts (no tools, no pieces), so
+they are never toggled per profile.
+
+### 1.3 Coupling that blocks modularity
+
+| # | Where | Problem |
+|---|---|---|
+| C1 | `main.rs:1017` `router(hub, hosts, cx)` + `main.rs:1018-1096` | One router fn holds 51 `.route` calls of every feature (+ pizarra/codex/proxy merges); its signature grows per stateful feature (`cx` was added for Codex). The host test calls it too (`host.rs:188`). |
+| C2 | `main.rs:1108-1220` | `main()` hand-starts every background task (reload loop, scheduler, scanner, unlock probe, AI worker, Codex supervisor). |
+| C3 | `main.rs:1159-1166` | Reload loop pushes config to each consumer by hand (`hosts.set`, `cx.set_cfg`, `hub.cfg = c`). |
+| C4 | `main.rs:311, 540, 701, 984` | Feature state as process statics in `main.rs` (`mon`, `unlock_cache`, `AI_WAKE`, `ov`). |
+| C5 | `hub.rs:13-17` + `impl Hub` in `opencode.rs:1104`, `unlock.rs:490`, `base.rs:473`, `monitor.rs:330` | `Hub` is a god object: every feature hangs methods on it; `type Shared = Arc<Mutex<Hub>>` (`main.rs:30`) is the state of every route. |
+| C6 | `hub-server/src/pizarra.rs:26-33` | Pizarra takes the work Mutex just to clone its config — it waits behind work handlers that hold the lock across ssh. |
+| C7 | `config.rs:8-55` (`deny_unknown_fields`) + `config.rs:324-329` | Every module's section is a typed field + a validate line in the core `Config`. `hw` parses the same struct (`hub-cli/src/main.rs:466`), so a new section needs both binaries rebuilt. |
+| C8 | `__init__.py:398-428, 534` | One flat `TOOLS` list; `OC_TOOLS` is appended into it. |
+| C9 | `__init__.py:298-311` | `_pre_llm_call` hardcodes the three lines (active, unlock, all tool signatures) for every profile. |
+| C10 | `__init__.py:586-604` | `register()` has one switch (`island_only`): all `hw_*`/`oc_*` tools + context + activity hooks, or none. |
+| C11 | `__init__.py:71-85` | The plugin reads `hub.db` directly (labels) — a schema dependency across processes. |
+| C12 | `plugin.yaml:7-29` | Static `provides_tools` list (must stay the union of every module's tools). |
+| C13 | `web/src/modules/registry.tsx:24-80`, `shell/Layout.tsx:21-22` | Flat module list, no sections; the shell hardcodes work chips (`UnlockChip`, `ActivityIndicator`) on every page. |
+| C14 | `web/src/api.ts`, `web/src/lib/project.tsx` | Work-module API types and the project switcher live at the web root and are imported by `opencode/` and `activity/`. |
+| C15 | homelab-hub `backend/island.py` (`SourceCache("opencode", …)`) | The island consumer polls one module endpoint by name; each new module = new consumer code (acceptable: the consumer whitelists fields on purpose). |
+
+---
+
+## 2. Target module architecture
+
+```mermaid
+flowchart LR
+  subgraph Hub["hub-server (Rust)"]
+    REG["profile registry<br/>profiles.toml"]
+    PUB["context publisher"]
+    OV["GET /api/overview"]
+    M1["module: work"] & M2["module: opencode"] & M3["module: codex"]
+  end
+  subgraph Files["state/context/"]
+    F1["default.json"] & F2["personal.json"] & F3["_defaults.json"]
+  end
+  subgraph Plugin["Hermes plugin hub-work (per profile)"]
+    L["loader"] --> T["tools of enabled modules"]
+    L --> C["pre_llm_call: render + assemble pieces"]
+  end
+  REG --> PUB
+  M1 & M2 & M3 -- "context data / notify" --> PUB
+  PUB --> Files
+  Files -- "stat + read, no network" --> C
+  Files -- "read once at load" --> L
+  M2 & M3 -- "overview()" --> OV --> HH["homelab-hub /api/island → Shima"]
+```
+
+### 2.1 Rust contract (recommended: trait for behaviour + `const` descriptor for metadata)
+
+Metadata lives in **hub-core** (so `hw`, the registry validator and tests see the
+catalog without starting anything); behaviour lives in **hub-server**.
+
+```rust
+// crates/hub-core/src/modules.rs  — the catalog (pure data)
+pub enum PieceSource { StateFile(&'static str), Inline, Plugin }
+pub enum Mode { Always, Never }                     // v1; v2 adds rule-based modes
+
+pub struct PieceInfo {
+    pub id: &'static str,             // "<module>.<name>", e.g. "codex.live"
+    pub default_mode: Mode,
+    pub source: PieceSource,          // where the plugin gets the data
+    pub budget: usize,                // max chars of the rendered line
+    pub max_age_s: Option<u32>,       // Inline data older than this is dropped
+}
+pub struct ModuleInfo {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub requires: &'static [&'static str],   // e.g. opencode → ["work"]
+    pub agent_facing: bool,                  // has tools/pieces/hooks → may appear in a profile
+    pub config_key: Option<&'static str>,    // TOML section it owns
+    pub tools: &'static [&'static str],      // tool names (catalog + validation)
+    pub pieces: &'static [PieceInfo],
+    pub section: &'static str,               // web section: "trabajo" | "personal" | "sistema"
+}
+pub const CATALOG: &[&ModuleInfo] = &[&work::INFO, &opencode::INFO, &codex::INFO, &island::INFO, ...];
+```
+
+```rust
+// crates/hub-server/src/modules/mod.rs — behaviour
+pub trait HubModule: Send + Sync + 'static {
+    fn info(&self) -> &'static ModuleInfo;
+    /// Router fragment with its state already applied (Router<()>), so main
+    /// merges fragments without one shared state type (codex already does this).
+    fn routes(&self) -> Router { Router::new() }
+    /// Background tasks (supervisors, workers). Called once after bind.
+    fn start(&self, _app: &App) {}
+    /// Hot reload: called by the platform reload loop with the new config.
+    fn on_config(&self, _cfg: &Config) {}
+    /// Island/web overview: ids, enums, numbers, timestamps only.
+    fn overview(&self) -> Option<BoxFuture<'static, anyhow::Result<Value>>> { None }
+    /// Data of an `Inline` piece (None = empty → not rendered).
+    fn context(&self, _piece: &str) -> Option<Value> { None }
+}
+/// THE registration point: one line per module, compile time.
+pub fn build(app: &App) -> Vec<Arc<dyn HubModule>> {
+    vec![work::module(app), opencode::module(app), codex::module(app),
+         pizarra::module(app), zellij::module(app), system::module(app)]
+}
+```
+
+`App` (platform handle passed to modules): `state_dir`, `hub: Shared` (work state, until
+C5 is unwound), `ctx_bus: ContextBus` (`notify(module_id)` wakes the publisher),
+`cfg: Arc<RwLock<Arc<Config>>>` (read-only snapshot; lets pizarra stop locking the hub).
+
+`main()` becomes: load config → `build(app)` → `router = fold(modules, |r, m| r.merge(m.routes()))`
++ platform routes + static + Host layer last → `for m in &modules { m.start(&app) }` →
+reload loop calls `m.on_config(&cfg)` for each module.
+
+**Trait vs descriptor of fn pointers:**
+
+| | Trait object + const `ModuleInfo` (recommended) | Plain descriptor struct (`fn` pointers) |
+|---|---|---|
+| Per-module state | Natural (`struct CodexModule { handle }`) | Needs a type map in `App` and downcasts |
+| Optional parts | Default methods = no-ops | `Option<fn>` fields everywhere |
+| Static catalog for `hw`/validation | `const INFO` in hub-core | Same |
+| Cost | One `dyn` call per route build/start — negligible | None |
+| Over-engineering risk | Low if the trait stays at these 6 methods | Low |
+
+No dynamic loading, no plugin crates: a module is a folder + one line in `build()` and one
+in `CATALOG`. A test asserts both lists contain the same ids.
+
+**Config sections (fixes C7 without breaking strictness):** parse the file into a
+`toml::Table`; the core takes its known keys (`wsl_host`, `projects`, `allowed_hosts`, ...,
+plus today's typed sections, which stay as they are); each module claims its
+`config_key` and parses/validates its own type; **leftover top-level keys are still an
+error** (`unknown section [x]`). New modules store their parsed config in
+`Config.modules: BTreeMap<&'static str, Arc<dyn Any + Send + Sync>>` with a typed getter.
+Existing typed fields (`opencode`, `pizarra`, `codex`, `ai`, `zellij`) migrate only when touched.
+
+**Rules for module code:** no new fields or `impl Hub` blocks (C5 is frozen, not grown);
+never hold the work Mutex for module-only data; module state in the module struct, not in
+statics; errors as `{error, code}` with final Spanish text (like pizarra/codex).
+
+### 2.2 Web contract
+
+See §7. Per module: one folder `web/src/modules/<id>/`, one entry in `registry.tsx`
+with `section`, lazy `component`, optional tile `status` and shell `chips`; API client
+inside the folder; cross-module imports only through `modules/<id>/public.ts`.
+
+### 2.3 Hermes plugin contract
+
+One plugin (`hermes-plugin/hub-work`), modules as sub-packages:
+
+```
+hub-work/
+  __init__.py            # register(ctx) = loader only (~60 lines)
+  plugin.yaml            # provides_tools = union of all modules' tools
+  core/
+    http.py              # _call(), _post_quiet()  (today __init__.py:29-42, 180-187)
+    state.py             # STATE dir, json readers
+    registry.py          # profile snapshot reader + fallback (§5)
+    context.py           # ProfileContext: plan → render → budget → assemble (§4)
+    tools.py             # Tool/Piece/Module dataclasses, signature formatter
+  modules/
+    __init__.py          # MODULES = (work, opencode, codex, island)   ← compile-time list
+    work/__init__.py     # MODULE = Module("work", tools=HW_TOOLS, pieces=(ACTIVE, SIGNING, TOOLS), hooks={pre_tool_call, post_tool_call})
+    opencode/__init__.py # MODULE = Module("opencode", tools=OC_TOOLS, pieces=(TOOLS,))
+    codex/__init__.py    # phase 3b: cx_* + codex.live renderer
+    island/__init__.py   # MODULE = Module("island", setup=register_island)  (wraps island.py)
+```
+
+```python
+@dataclass(frozen=True)
+class Tool:   name: str; handler: Callable; description: str; props: dict; required: list
+@dataclass(frozen=True)
+class Piece:  id: str; render: Callable[["PieceInput"], str | None]; budget: int; kind: str = "state"  # "state" | "tools"
+@dataclass(frozen=True)
+class Module: id: str; tools: tuple = (); pieces: tuple = (); hooks: dict = field(default_factory=dict)
+              setup: Callable[[Any, str], None] | None = None   # (ctx, profile) → extra registration
+```
+
+- Renderers are pure: `PieceInput(data, data_at, now, state_dir, tools)` → one line
+  starting with `[hub-work] ` or `None`. They never raise past the assembler and never
+  touch the network.
+- Hooks are bound per profile (the gateway loads the plugin once per profile and reuses the
+  imported module: module-level state is shared across profiles).
+- Anything process-wide (atexit) is undone in `ctx.on_unload` (as `island.py` does today).
+
+### 2.4 Adding a new module (checklist)
+
+1. **Catalog** — `crates/hub-core/src/<id>.rs` (or folder): logic + `pub const INFO: ModuleInfo`
+   (id, section, requires, agent_facing, config_key, tools, pieces). Add to `CATALOG`.
+2. **Config** — if it needs settings: claim `config_key`, parse + validate your type; mirror a
+   sanitized example in `examples/config.toml`. Absent section = `not_configured` (200), never a crash.
+3. **Server** — `crates/hub-server/src/modules/<id>.rs`: `impl HubModule` (routes with own
+   state, `start`, `on_config`, optional `overview`/`context`). One line in `build()`.
+   Human-only actions require `X-Hub-Action: 1` (`require_action`).
+4. **Web** (if any UI) — `web/src/modules/<id>/`, entry in `registry.tsx` with `section` and
+   `serverModule: "<id>"`.
+5. **Plugin** (if agent-facing) — `hermes-plugin/hub-work/modules/<id>/__init__.py` exporting
+   `MODULE`; add to `modules/__init__.py`; add tool names to `plugin.yaml provides_tools`.
+   Every piece: renderer + budget + golden test.
+6. **Island** (optional) — `overview()` returning ids/enums/numbers; consumer change in
+   homelab-hub (whitelist parser) — §6.
+7. **Profiles** — enable it for the profiles that need it (`PUT /api/profiles/<p>` or hand-edit
+   `profiles.toml`); tell Raul a gateway + dashboard restart is needed for new tools.
+8. **Tests** — catalog/build parity test passes; route test for each new path; plugin
+   golden tests for every existing profile unchanged; leak test (§4.6) extended.
+
+---
+
+## 3. Profile registry
+
+### 3.1 Data model
+
+```toml
+# ~/.config/hub-work/profiles.toml   (hub-owned; hand edits allowed)
+version = 1
+rev = 4                                  # bumped by every API write (optimistic concurrency)
+
+[defaults]                               # any profile not listed below
+modules = ["island"]
+
+[profiles.default]
+modules = ["work", "opencode", "island"]
+
+[profiles.reviewer]
+modules = ["work", "opencode", "island"]
+
+[profiles.personal]                      # real name lives only in the private file
+modules = ["codex", "island"]
+[profiles.personal.pieces]
+"codex.tools" = "always"
+"codex.live"  = "always"                 # renderer itself skips it when nothing is pending/running
+# table form reserved for v2 rules:  "work.active" = { mode = "always" }
+```
+
+| Field | Rule |
+|---|---|
+| `modules` | Ordered list of agent-facing module ids. Order = render order of pieces and of signatures in the tools line. |
+| `pieces.<id>` | `"always"` \| `"never"`, or `{ mode = ... }`. Omitted piece = its `default_mode`. Only pieces of listed modules. |
+| `defaults` | Used for profiles not listed. Same shape (no `pieces` needed). |
+| Profile names | `[A-Za-z0-9_-]{1,64}`, not starting with `_` (same alphabet as the island file names). |
+
+"Only when non-empty" is a **renderer property** (the piece returns `None`), not a mode,
+so v1 needs only `always | never`. v2 (the context page) adds rule modes in the table form
+(`{ mode = "when", when = "work_mode" }`); v1 parsers reject unknown keys, so a v2 file is
+never silently half-applied by an old binary.
+
+### 3.2 Storage
+
+| Option | Hot reload | Raul hand-edits | Future web editor | Backups | Concurrency |
+|---|---|---|---|---|---|
+| `[profiles]` section in `config.toml` | yes (existing mtime loop) | yes | must rewrite Raul's commented config; a bad profile edit invalidates the WHOLE config reload | existing `.bak-<ts>` | hub + `hw project add` + hand edits on one file |
+| **`~/.config/hub-work/profiles.toml`, hub-owned (recommended)** | yes (same loop, second file) | yes | hub writes it atomically (tmp + fsync + rename) with `toml_edit` (keeps comments), `.bak-<ms>` keeps last 10 | own backups, tiny file | single writer (hub) + `rev`/`If-Match`; a hand edit bumps mtime → reloaded |
+| SQLite (`hub.db`) | needs change polling | no | trivial | inside db backups | transactional |
+
+Recommendation: `profiles.toml`. Config stays "how the hub talks to the world" (Raul's),
+profiles are "what each agent sees" (edited from the web later). Invalid file (hand edit) →
+journal `profiles reload skipped (invalid): …`, old registry kept, `GET /api/profiles` shows
+`load_error`. Missing file → in-memory **seed** (`defaults.modules = ["work","opencode","island"]`,
+no named profiles = exactly today's behaviour for any profile that enables the plugin); the hub
+never creates the file on its own — the first API write (or Raul) materializes it.
+
+### 3.3 Seeding / migration (zero change for work profiles)
+
+- Code seed (public repo): only `defaults = [work, opencode, island]` — identical to today's
+  `register()` without settings.
+- Private file written at the 3a deploy (step S8): `default` and `reviewer` listed explicitly with
+  `[work, opencode, island]` and no piece overrides; the personal profile `[codex, island]`;
+  `defaults = ["island"]` (unknown profiles fail closed). The personal profile does not have the
+  plugin enabled yet, so 3a changes nothing for it.
+- A shared fixture `contracts/profiles.seed.json` is asserted by both the Rust tests and the plugin
+  tests, so the plugin's offline fallback (§5) and the hub seed can't drift.
+
+### 3.4 API
+
+| Method + path | Body / query | Notes |
+|---|---|---|
+| `GET /api/modules` | — | Catalog: id, title, section, requires, agent_facing, tools, pieces (id, default_mode, budget), `configured` (server side). |
+| `GET /api/profiles` | — | `{rev, source:"file"\|"seed", load_error?, defaults, profiles:{name: resolved}}`. "Resolved" = modules + every piece with its effective mode. |
+| `GET /api/profiles/{name}` | — | Resolved profile (falls back to `defaults`, `listed:false`). |
+| `PUT /api/profiles/{name}` | `{modules, pieces?}`, header `If-Match: <rev>` | Human-only (`X-Hub-Action: 1`, else 400 `action_required`). 409 `rev_conflict` on stale rev. Writes file atomically, bumps `rev`, republishes context files. |
+| `DELETE /api/profiles/{name}` | `If-Match` | Human-only. Profile falls back to `defaults`. |
+| `PUT /api/profiles/_defaults` | same | Edits `defaults`. |
+
+### 3.5 Validation (API writes and hand edits alike)
+
+| Error `code` | When |
+|---|---|
+| `unknown_module` | id not in `CATALOG`, or not `agent_facing` (e.g. `pizarra`). |
+| `module_requires` | `opencode` without `work`. |
+| `unknown_piece` | piece id not in the catalog. |
+| `piece_module_disabled` | piece belongs to a module not in this profile's `modules`. |
+| `bad_mode` | mode not `always`/`never` (v1). |
+| `bad_profile_name` | alphabet / leading `_`. |
+| `duplicate_module` | id listed twice. |
+
+---
+
+## 4. Context pipeline
+
+### 4.1 Pieces (catalog)
+
+| Piece | Module | Produced by | Source | Default | Budget (chars) | Today |
+|---|---|---|---|---|---|---|
+| `work.active` | work | hub (`use_` writes `active.json`) | `StateFile` `active.json` + `active_project.json` (+ label, see note) | always | 800 | 633 |
+| `work.signing` | work | hub unlock probe (every ≤5 min) | `StateFile` `unlock_status.json` | always | 400 | 33–260 |
+| `work.tools` | work | plugin (registered `hw_*` schemas) | `Plugin` | always | 120 / tool | part of 860 |
+| `opencode.tools` | opencode | plugin (`oc_*`) | `Plugin` | always | 120 / tool | part of 860 |
+| `codex.tools` | codex | plugin (`cx_*`, 3b) | `Plugin` | always | 120 / tool | — |
+| `codex.live` | codex | hub `Live` (pending approvals, active turns) | `Inline`, `max_age_s = 90` | always (empty → skipped) | 700 | — |
+
+Hard cap for the whole injected context per profile: 4,000 chars (today 1,528 measured with live
+state). A piece over budget is cut to its budget with `…` and logged once per process.
+
+Note: `work.active` keeps reading labels from `hub.db` in 3a (zero change). Later the hub writes
+the label into `active.json` on change and the plugin stops opening the DB (removes C11).
+
+### 4.2 Context file (hub → plugin)
+
+The hub's **context publisher** writes one file per listed profile plus `_defaults.json`:
+
+```
+<state>/context/<profile>.json      (dir 0700, files 0600, tmp + rename, written only when bytes change)
+```
+
+```json
+{
+  "v": 1,
+  "profile": "personal",
+  "rev": 4,
+  "generated_at": 1767132000,
+  "modules": ["codex", "island"],
+  "pieces": [
+    { "id": "codex.live",  "mode": "always", "data_at": 1767131995,
+      "data": { "approvals": [{ "rid": "17", "thread": "019b…", "name": "refactor parser", "kind": "file_change", "age_s": 40 }],
+                "running":   [{ "thread": "019c…", "name": "tests", "age_s": 300 }] } },
+    { "id": "codex.tools", "mode": "always" }
+  ]
+}
+```
+
+Triggers: registry change (API write or reload) → all files; `ctx_bus.notify("codex")` from the
+Codex event stream (`approval_requested/resolved`, `turn_started/completed`, connection change),
+debounced 500 ms → that module's profiles; periodic refresh every 30 s (keeps `generated_at`
+fresh and catches missed events). Writing only on byte change keeps disk writes near zero.
+
+### 4.3 Plugin side (per turn, zero network)
+
+```
+pre_llm_call (bound to ProfileContext(profile, loaded_modules))
+  1. stat <state>/context/<profile>.json (or _defaults.json); re-read only if mtime changed
+  2. plan = file.pieces  ∩  pieces of LOADED modules  ∩  mode != never
+     (file unreadable/missing/profile mismatch → last good plan → load-time plan)
+  3. for piece in plan (catalog order):      # module order, then piece order
+        line = renderer(PieceInput) in try/except → None on any error
+        drop Inline pieces whose data_at is older than max_age_s
+        cut to budget
+  4. assemble: state pieces, one per line; then ONE tools line =
+        "[hub-work] Tools (deferred; call directly with tool_call, no search needed): "
+        + "; ".join(signatures of every tools piece, in module order)
+  5. return {"context": text} or None when empty
+```
+
+Exact text format: every line starts with `[hub-work] `, a piece is exactly one line (no `\n`),
+lines joined with `\n`. For `default`/`reviewer` the output is byte-identical to today's
+`_pre_llm_call` (`__init__.py:308-311`): active line, signing line, tools line with `hw_*` then `oc_*`.
+
+Proposed `codex.live` line (≤ 3 items listed, then `+N más`):
+
+```
+[hub-work] Codex: 1 aprobación pendiente — file_change en «refactor parser» (019b…, hace 1 min); 1 turno en curso — «tests» (019c…, hace 5 min). Raul responde en la app o el hub; tú solo "once" con su OK explícito (cx_reply).
+```
+
+### 4.4 Staleness and failure rules
+
+| Situation | Behaviour |
+|---|---|
+| Hub down, file present | Plan keeps working (modes are config, not live data). `StateFile` pieces behave as today (signing shows "estado de hace N min" after 10 min). `Inline` pieces older than `max_age_s` are dropped — never show stale pending approvals. |
+| File missing at runtime | Last good plan in memory; if none, the plan built at load time. |
+| File corrupted / `profile` field ≠ `ctx.profile_name` | Ignored (last good plan); one warning per process. |
+| Renderer raises | That piece is skipped; the turn continues. |
+| Everything fails | `pre_llm_call` returns `None`. It never raises. |
+
+### 4.5 Why the plugin renders (not the hub)
+
+Today's renderers are Python (`active_context_text`, `unlock_context_text`) and must stay
+byte-identical; the signing line is time-relative (`remaining_s - age`, `__init__.py:139-146`);
+tool signatures come from the plugin's own schemas. The hub owns **what** is injected (plan +
+inline data), the plugin owns **how** it reads. The future context page shows the plan from
+`/api/profiles`; a "preview" can be added later by having the plugin write its last rendered sizes
+to `<hermes root>/cache/hub-work/<profile>.rendered.json`.
+
+### 4.6 Leak invariants (tested)
+
+1. A piece is rendered only if its module was **loaded** for this profile at plugin load. A
+   profile that never loaded `work` has no `work.*` renderer in memory — a wrong/foreign file
+   cannot inject work context into a personal profile.
+2. Each profile reads only its own file name; the file's `profile` field must match.
+3. Unlisted profiles get `defaults` (live file: island only → no pieces, no tools).
+4. Inline data is written only into files of profiles that enable that module.
+
+---
+
+## 5. Tool registration per profile
+
+Hermes registers plugin tools at plugin load (`register_tool`, scoped per profile manager). The loader:
+
+```
+register(ctx):
+  profile = ctx.profile_name
+  s = settings: registry (default true), island_only, island, fallback_modules
+  if not s.registry:                          # kill switch = today's code path
+      modules = [work, opencode, island]
+  else:
+      snap = read <state>/context/<profile>.json (else _defaults.json)
+      modules = snap.modules if readable
+                else s.fallback_modules if set
+                else SEED.defaults            # = [work, opencode, island]  (zero change)
+  if s.island_only: modules = modules ∩ {island}      # legacy, narrowing only
+  if not s.island:  modules = modules − {island}
+  for m in modules: register m.tools (check_fn bound to profile), m.hooks, m.setup(ctx, profile)
+  if any piece: register pre_llm_call bound to ProfileContext(profile, modules)
+```
+
+| Registry change | Effect |
+|---|---|
+| Piece mode changes | Live, next turn (file re-read on mtime). |
+| Module removed from a profile | Pieces: live, next turn. Tools: hidden by a per-profile `check_fn` reading the cached snapshot (Hermes caches `check_fn` verdicts 30 s) — **to verify in 3a** that deferred tools honour `check_fn` in `tool_search`/`tool_call`; if not, removal needs a restart like additions. |
+| Module added to a profile | Needs plugin reload = gateway + dashboard restart (tools register at load). The registry API returns `restart_required: true`. |
+
+**Failure policy when the registry is unreadable at load:**
+
+| Profile kind | Behaviour | Why |
+|---|---|---|
+| Work (no `fallback_modules` setting) | Seed defaults = full work set (today's behaviour). | Zero change; a hub outage must not strip Raul's work tools. |
+| Personal | Its `config.yaml` sets `fallback_modules: [island]` (or `[codex, island]`) → never work tools/context. | Fail closed **locally**, independent of the hub. The private profile name never needs to be in the public repo. |
+| Unknown | Seed defaults (legacy) if no setting — but the live registry lists `defaults = [island]` and is normally readable. | Same as today for any profile that enables the plugin. |
+
+**Backward compatibility of the settings (`plugin.yaml config_schema`):**
+
+| Setting | New meaning |
+|---|---|
+| `island` (default true) | Veto: removes `island` from the loaded set. Unchanged semantics. |
+| `island_only` (default false) | Veto: keeps only `island`. Unchanged semantics; documented as legacy (the registry expresses it as `modules = ["island"]`). |
+| `registry` (new, default true) | `false` = ignore the registry, legacy code path. Rollback switch. |
+| `fallback_modules` (new, list) | Modules used when the registry file is unreadable at load. |
+
+Settings can only **narrow** what the registry grants (except `fallback_modules`, which applies
+only when there is no registry).
+
+---
+
+## 6. Island / overview contributions
+
+Today homelab-hub polls `GET /api/opencode/overview` (5 s cache, single flight, offline backoff,
+`sides[].partial`); `GET /api/codex/overview` exists but isn't consumed.
+
+Target:
+
+- Each module may implement `overview()` (Rust). Payload rule: **ids, enums, numbers, timestamps
+  only** — never titles, paths, prompts, commands or permission resources. The module owns its
+  cache/TTL.
+- Platform route `GET /api/overview` = `{ v:1, at, modules: { "<id>": { scope, ...payload } | { error, code } } }`.
+  Modules are polled concurrently with a 4 s per-module deadline, so a slow WSL ssh (opencode) never
+  delays codex. `scope` = the module's web section (`trabajo` / `personal` / `sistema`) so Shima can
+  filter (e.g. hide personal items in a work view).
+- Per-module endpoints stay (backward compatible). homelab-hub switches to `/api/overview` when it
+  adds the codex source (phase 4); the consumer keeps whitelisting fields per module.
+- A future personal Shima integration = a hub module with `section = "personal"`, an `overview()`
+  payload, optional own endpoints for Shima, and (if the agent should see it) tools/pieces in the
+  plugin — no core change.
+- The plugin-side island (`island.py`, agent waiting on a human) stays a plugin-only module; its file
+  contract (`island-file v1`) is unchanged.
+
+---
+
+## 7. Web sections contract
+
+```ts
+// web/src/modules/registry.tsx
+export type SectionId = "trabajo" | "personal" | "sistema";
+export interface SectionDef { id: SectionId; title: string; order: number }
+export const SECTIONS: SectionDef[] = [
+  { id: "trabajo", title: "Trabajo", order: 1 },
+  { id: "personal", title: "Personal", order: 2 },
+  { id: "sistema", title: "Sistema", order: 3 },
+];
+
+export interface ModuleDef {
+  id: string;                 // route: #/<id>   (unchanged)
+  section: SectionId;
+  title: string; subtitle: string; icon: LucideIcon; hue: string;
+  component?: LazyExoticComponent<ComponentType>;   // lazy chunk per module
+  status?: ComponentType;     // tile badge
+  fullscreen?: boolean;
+  serverModule?: string;      // hub module id → hidden unless /api/modules says configured
+  chips?: { id: string; component: ComponentType; scope: "section" | "global" }[];
+}
+```
+
+| Module | Section (proposal) |
+|---|---|
+| work, opencode, actividad | trabajo |
+| codex (phase 4) | personal |
+| sistema, servicios, pizarra | sistema (pizarra is agent-agnostic; Raul may move it) |
+
+Routing implications:
+
+- Module routes stay flat (`#/opencode?project=&sel=&session=`, `#/pizarra`): deep links from Shima,
+  homelab-hub and tablet bookmarks keep working. Sections only group.
+- `#/` = home with tiles grouped by section; optional `#/s/<section>` landing (reserve `s` as a
+  module id).
+- Nav rail/bottom bar: modules of the current module's section + a section switcher.
+- Shell chips move out of `Layout.tsx`: `work` declares `UnlockChip` and `ActivityIndicator` with
+  `scope: "section"` → never shown in Personal (the web analogue of §4.6).
+- Visibility comes from the hub (`GET /api/modules` → compiled + configured), not from Hermes
+  profiles: the web is Raul's single UI. Hermes profiles only decide what each **agent** sees.
+- Work-only shared code (`web/src/api.ts`, `lib/project.tsx`) moves into `modules/work/` and is
+  imported by others only via `modules/work/public.ts` (C14).
+
+---
+
+## 8. Migration plan
+
+### 8.1 Phase 3a — multi-profile base (zero change for `default` / `reviewer`)
+
+Each step is one PR-sized commit, green CI (`fmt`, `clippy -D warnings`, `cargo test`, plugin
+pytest matrix), independently revertable.
+
+| Step | Change | Tests / zero-change check | Size (est.) |
+|---|---|---|---|
+| **S0** Baseline goldens | Plugin tests only: build fixture state dir (`active.json`, `active_project.json`, `unlock_status.json`, tiny `hub.db` with a label) and freeze (a) exact `_pre_llm_call` text, (b) registered tool names + schemas + hooks, for settings `{}`, `{island_only:true}`, `{island:false}`. Fake ctx records registrations. | New goldens pass on current code. | 1 test file ~180 lines + 4 fixtures |
+| **S1** Plugin split | `core/` + `modules/{work,opencode,island}`; `register()` builds from the static list (no registry yet). Pure move. | S0 goldens byte-identical; `test_island.py` unchanged. | ~8 files; ~650 lines moved, ~120 new; `__init__.py` → ~60 |
+| **S2** Rust module trait + catalog | `hub-core/src/modules.rs` (`ModuleInfo`, `CATALOG`); `hub-server/src/modules/{mod,work,opencode,pizarra,codex,zellij,system}.rs`; routes move out of `main.rs`; `router()` folds modules; reload loop calls `on_config`. | Route test: every path in a const table (all routes of main.rs, pizarra, codex, proxy today) answers non-404 through `router()`; catalog↔`build()` parity test; existing tests (incl. `host.rs` 403 test) green. | ~7 files; ~550 moved, ~200 new |
+| **S3** Config section claiming | Two-phase parse; leftover sections rejected; existing typed fields untouched. | Old config tests green; new: unknown section still rejected, claimed section parsed; `examples/config.toml` and (read-only) the live config parse to the same `Debug` output before/after. | 2 files ~150 lines |
+| **S4** Profile registry core | `hub-core/src/profiles.rs`: model, parse (short + table form), validation vs `CATALOG`, seed, `toml_edit` atomic write + `.bak-<ms>` (keep 10), `rev`. Fixture `contracts/profiles.seed.json`. | Unit tests for every validation code, round-trip keeps comments, seed = fixture. | 1 file ~450 (≈200 tests) + `toml_edit` dep |
+| **S5** Registry API + reload | `/api/modules`, `/api/profiles[/{name}]` GET/PUT/DELETE (`X-Hub-Action`, `If-Match`), second file in the reload loop. | 400 per validation code, 409 rev conflict, 400 without header, invalid hand edit keeps old registry, file mode 0600. | 1–2 files ~300 |
+| **S6** Context publisher | `<state>/context/<profile>.json` + `_defaults.json`; triggers (registry change, `ctx_bus`, 30 s tick); write-on-change. Work/opencode pieces declared (`StateFile` / `Plugin`), no inline data yet. | Snapshot of generated files for the seed and a sample registry; no write when unchanged (mtime stable); 0700/0600. | 1 file ~250 |
+| **S7** Plugin loader + context pipeline | `core/registry.py`, `core/context.py`, per-profile binding, settings `registry` / `fallback_modules`, `check_fn` gating. Verify `check_fn` with deferred tools on a scratch Hermes profile; drop it if not honoured. | S0 goldens for profiles `default` and `reviewer` byte-identical in 3 conditions: registry file present (sample), file missing, hub down. Leak tests §4.6 (foreign file, mismatched `profile`, unknown profile → island only, corrupted file → last good). Budgets enforced. Script `scripts/plugin-dryrun.py --profile <p>` prints tool list + context using a fake ctx against a given state dir. | 3 files ~300 + tests ~350 + script ~80 |
+| **S8** Deploy | Release build; swap `hub-server` **and** `hw`; write the private `profiles.toml` (§3.3); restart hub. Run `plugin-dryrun.py` for `default` and `reviewer` against the live state dir **before and after** → `diff` empty. Raul restarts gateway + dashboard; one real turn per work profile: injected context identical, `hw_status` reachable via `tool_call`. | Zero-change evidence = empty diffs + real turns. | config + docs |
+
+### 8.2 Phase 3b — codex module for the personal profile
+
+- Plugin `modules/codex`: `cx_*` tools over `/api/codex/*` (`cx_reply` sends `X-Hub-Action`
+  only with `raul_approved=true`, like `oc_reply`), `codex.tools` + `codex.live` renderer.
+- Rust codex module: `context("codex.live")` from `Live` (pending approvals + active turns,
+  names ≤ 40 chars), `ctx_bus.notify` on the Codex event stream.
+- `plugin.yaml provides_tools` += `cx_*`.
+- Personal profile `config.yaml`: enable `hub-work`, settings `fallback_modules: [island]` (Raul's step).
+- A skill for the personal profile (cx_* usage, approval rules).
+- Checks: personal tool list = `cx_*` only; context = tools line + Codex line only when non-empty;
+  S0 goldens for work profiles still identical.
+
+### 8.3 Phase 4 and later
+
+- Web sections (§7), Codex web module, chips per section, `web/src/api.ts` → `modules/work`.
+- `GET /api/overview` + homelab-hub codex source + quota alert.
+- Later: context management page over `/api/profiles` + `/api/modules`; v2 rule modes; plugin writes
+  `<hermes root>/cache/hub-work/<profile>.loaded.json` so the page can show "restart required".
+- Opportunistic: move pizarra to the config snapshot (C6), label into `active.json` (C11), statics
+  into module structs (C4).
+
+### 8.4 Risks and rollbacks
+
+| Risk | Mitigation | Rollback |
+|---|---|---|
+| Loader bug hides `hw_*` or changes context in a work profile | S0 goldens, dry-run diff before/after, seed = legacy set | Setting `registry: false` for that profile (legacy path) or revert the plugin commit (the plugin dir is a symlink to the repo) + gateway restart |
+| Work context leaks into the personal profile | Loaded-module gate (§4.6), `fallback_modules` in its config, leak tests | Disable the plugin in that profile |
+| `hub-server` / `hw` version skew on config parse | Swap both binaries together (existing rule) | `.bak-pre-<change>` binaries |
+| `check_fn` not honoured for deferred tools | Verified in S7 on a scratch profile | Removal needs restart (documented) |
+| Bad hand edit of `profiles.toml` | Old registry kept, `load_error` visible | Restore `.bak-<ms>` |
+| Route move drops a path | Route table test (S2) | Revert S2 |
+| Publisher churn on disk | Write only on byte change | — |
+
+---
+
+## 9. Decisions (closed — Raul, 2026-12-30: all recommendations accepted)
+
+| # | Decision | Options | Decided |
+|---|---|---|---|
+| D1 | Registry storage | (a) `profiles.toml` hub-owned, (b) `[profiles]` in `config.toml`, (c) SQLite | **(a)**: hand-editable, safe for a web editor, a bad edit can't invalidate the main config. |
+| D2 | Profiles not listed in the registry | (a) `defaults = [island]` in the live file, (b) legacy work set, (c) nothing | **(a)** in the live file; code seed stays legacy so an absent file changes nothing. |
+| D3 | Registry unreachable when the plugin loads | (a) work profiles keep the seed work set; personal profiles fail closed via local `fallback_modules`, (b) fail closed everywhere | **(a)**: a hub outage at gateway start must not strip work tools; the personal guard lives in its own config. |
+| D4 | Who may edit the registry | (a) human only (`X-Hub-Action` web + hand edit), (b) also an agent tool | **(a)**: an agent must not grant itself tools or context. |
+| D5 | Removing a module without restart | (a) `check_fn` gating (if verified), (b) always restart | **(a)** if S7 verifies it; additions always need a restart either way. |
+| D6 | `codex.live` content | (a) ids + kind + age, (b) + thread name ≤ 40 chars | **(b)**: names make the line actionable; file is 0600 and only in the personal profile's file. |
+| D7 | Rust module contract | (a) trait + `const ModuleInfo`, (b) descriptor struct of fn pointers | **(a)**: per-module state without type maps; catalog stays static for `hw`. |
+| D8 | Legacy settings `island_only` / `island` | (a) keep forever as narrowing vetoes, (b) remove after 3b | **(a)**: zero cost, useful as local kill switches. |

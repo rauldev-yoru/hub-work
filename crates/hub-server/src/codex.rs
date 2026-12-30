@@ -186,10 +186,16 @@ impl Codex {
         }))
     }
 
-    /// Handle + supervisor task (needs a tokio runtime).
+    /// Supervisor task of this handle (needs a tokio runtime).
+    pub fn spawn_supervisor(&self) {
+        tokio::spawn(self.clone().supervise());
+    }
+
+    /// Handle + supervisor task.
+    #[cfg(test)]
     pub fn start(cfg: Option<CodexCfg>, timing: Timing) -> Codex {
         let c = Codex::new(cfg, timing);
-        tokio::spawn(c.clone().supervise());
+        c.spawn_supervisor();
         c
     }
 

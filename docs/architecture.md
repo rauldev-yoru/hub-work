@@ -602,6 +602,27 @@ pytest matrix), independently revertable.
 | **S7** Plugin loader + context pipeline | `core/registry.py`, `core/context.py`, per-profile binding, settings `registry` / `fallback_modules`, `check_fn` gating. Verify `check_fn` with deferred tools on a scratch Hermes profile; drop it if not honoured. | S0 goldens for profiles `default` and `reviewer` byte-identical in 3 conditions: registry file present (sample), file missing, hub down. Leak tests §4.6 (foreign file, mismatched `profile`, unknown profile → island only, corrupted file → last good). Budgets enforced. Script `scripts/plugin-dryrun.py --profile <p>` prints tool list + context using a fake ctx against a given state dir. | 3 files ~300 + tests ~350 + script ~80 |
 | **S8** Deploy | Release build; swap `hub-server` **and** `hw`; write the private `profiles.toml` (§3.3); restart hub. Run `plugin-dryrun.py` for `default` and `reviewer` against the live state dir **before and after** → `diff` empty. Raul restarts gateway + dashboard; one real turn per work profile: injected context identical, `hw_status` reachable via `tool_call`. | Zero-change evidence = empty diffs + real turns. | config + docs |
 
+**Implementation notes (where 3a differs from the sketches above):**
+
+- S0: goldens in `hermes-plugin/tests/goldens/` (7 state scenarios × 3 settings; `time.time` frozen
+  while rendering); regenerate only on purpose with `HUB_WORK_GOLDEN_UPDATE=1`.
+- S1: `Tool` is a `NamedTuple` (not a dataclass) so the package-level `TOOLS` keeps the historical
+  tuple shape; `island.py` stays at the package root (`modules/island` wraps it). Extra
+  `core/settings.py` (`flag`/`setting`). `core/registry.py` comes with S7; until then
+  `core/context.py` renders every piece of the loaded modules with no budgets (zero change) and
+  `pre_llm_call` is the bound method `ProfileContext.pre_llm_call` (Hermes names hook callbacks by
+  `__name__`).
+- S2: all `ModuleInfo` consts live in `hub-core/src/modules.rs` (`WORK`, `OPENCODE`, ...), with one
+  extra field `server: bool` (false = plugin-only, `island`) used by the `build()` parity test. The
+  trait has 4 methods for now (`info`, `routes`, `start`, `on_config`); `overview`/`context` arrive
+  with their first caller (S6 / phase 4). `App` = `{ hub, homelab_upstream }`; `state_dir`,
+  `ctx_bus` and the config snapshot are added with the publisher. `modules/{work,opencode,zellij}.rs`
+  hold the handlers moved out of `main.rs` (statics `mon`, `unlock_cache`, `AI_WAKE`, `ov` moved
+  as they were — C4 later); `modules/{codex,pizarra,system}.rs` wrap the existing `codex.rs`,
+  `pizarra.rs`, `proxy.rs`. Route table test: 73 routes (51 ex-`main.rs`, 4 pizarra, 17 codex,
+  1 proxy), probed with `TRACE` → 405 + exact `Allow` (no handler runs), plus a source count of
+  `.route(` calls so a new route can't skip the table.
+
 ### 8.2 Phase 3b — codex module for the personal profile
 
 - Plugin `modules/codex`: `cx_*` tools over `/api/codex/*` (`cx_reply` sends `X-Hub-Action`

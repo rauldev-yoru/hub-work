@@ -8,6 +8,7 @@ pub mod git;
 pub mod hosts;
 pub mod hub;
 pub mod model;
+pub mod modules;
 pub mod monitor;
 pub mod onboard;
 pub mod opencode;

@@ -192,6 +192,7 @@ mod tests {
         let app = crate::modules::App {
             hub,
             homelab_upstream: "http://127.0.0.1:9".into(),
+            ctx_bus: crate::publisher::ContextBus::new().0,
         };
         (
             router(&plat, &crate::modules::build(&app), guard.clone()),

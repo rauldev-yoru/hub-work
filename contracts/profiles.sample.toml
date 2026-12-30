@@ -1,0 +1,22 @@
+# Sample registry shared by the Rust publisher snapshot (contracts/context/sample/) and the
+# plugin tests. default/reviewer are what the 3a deploy writes; personal and lean are
+# test-only profiles (island only; work without the signing line).
+version = 1
+rev = 2
+
+[defaults]
+modules = ["island"]
+
+[profiles.default]
+modules = ["work", "opencode", "island"]
+
+[profiles.reviewer]
+modules = ["work", "opencode", "island"]
+
+[profiles.personal]
+modules = ["island"]
+
+[profiles.lean]
+modules = ["work"]
+[profiles.lean.pieces]
+"work.signing" = "never"

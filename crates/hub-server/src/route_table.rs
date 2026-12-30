@@ -294,6 +294,7 @@ fn modules(tag: &str) -> Built {
         hub: Arc::new(Mutex::new(Hub::new(cfg, &d).unwrap())),
         // nothing listens on the discard port: the proxy answers 502, never a live service
         homelab_upstream: "http://127.0.0.1:9".into(),
+        ctx_bus: crate::publisher::ContextBus::new().0,
     };
     (plat, build(&app), d)
 }

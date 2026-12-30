@@ -21,6 +21,7 @@ mod modules;
 mod pizarra;
 mod platform;
 mod proxy;
+mod publisher;
 #[cfg(test)]
 mod route_table;
 
@@ -156,17 +157,33 @@ async fn main() -> anyhow::Result<()> {
     if let Some(e) = store.get().load_error {
         eprintln!("profiles registry invalid at start (seed served, context files kept): {e}");
     }
-    let plat = Arc::new(platform::Platform::new(
-        store.clone(),
-        &hub.cfg,
-        Box::new(|| {}),
-    ));
+    let (bus, bus_rx) = publisher::ContextBus::new();
+    let plat = Arc::new(platform::Platform::new(store.clone(), &hub.cfg, {
+        let bus = bus.clone();
+        Box::new(move || bus.registry_changed())
+    }));
     let shared: Shared = Arc::new(Mutex::new(hub));
     let platform = App {
         hub: shared.clone(),
         homelab_upstream: proxy::upstream_from_env(),
+        ctx_bus: bus.clone(),
     };
     let modules = modules::build(&platform);
+    // context files for the plugin: <state>/context/<profile>.json (§4.2)
+    {
+        let store = store.clone();
+        let mods = modules.clone();
+        publisher::spawn(
+            bus_rx,
+            state.join("context"),
+            Box::new(move || {
+                let l = store.get();
+                l.publishable
+                    .then(|| publisher::files(&l, &|p| publisher::inline_from(&mods, p)))
+            }),
+            publisher::Timing::default(),
+        );
+    }
     // config.toml is re-read when it changes (`hw project add/rm`, hand edits);
     // an invalid file is reported and the running config kept. Same loop for
     // profiles.toml (invalid hand edit = old registry kept + `load_error`).
@@ -183,7 +200,8 @@ async fn main() -> anyhow::Result<()> {
                 std::thread::sleep(Duration::from_secs(3));
                 match plat.store.reload_if_changed() {
                     Some(true) => {
-                        eprintln!("profiles reloaded from {}", plat.store.path().display())
+                        eprintln!("profiles reloaded from {}", plat.store.path().display());
+                        bus.registry_changed();
                     }
                     Some(false) => {
                         if let Some(e) = plat.store.get().load_error {

@@ -1,0 +1,23 @@
+{
+  "generated_at": 1767132000,
+  "modules": [
+    "work"
+  ],
+  "pieces": [
+    {
+      "id": "work.active",
+      "mode": "always"
+    },
+    {
+      "id": "work.signing",
+      "mode": "never"
+    },
+    {
+      "id": "work.tools",
+      "mode": "always"
+    }
+  ],
+  "profile": "lean",
+  "rev": 2,
+  "v": 1
+}

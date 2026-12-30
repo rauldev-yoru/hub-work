@@ -22,6 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod codex;
 mod host;
 mod pizarra;
 mod proxy;
@@ -1013,7 +1014,7 @@ async fn active(State(h): State<Shared>) -> ApiResult {
 }
 
 /// Every route (API, proxy, Pizarra, static web) sits behind the Host allowlist.
-pub fn router(hub: Shared, hosts: host::HostGuard) -> Router {
+pub fn router(hub: Shared, hosts: host::HostGuard, cx: codex::Codex) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/projects", get(projects))
@@ -1085,6 +1086,7 @@ pub fn router(hub: Shared, hosts: host::HostGuard) -> Router {
         .route("/api/opencode/permissions", get(oc_permissions))
         .route("/api/opencode/permissions/{rid}/reply", post(oc_reply))
         .merge(pizarra::router())
+        .merge(codex::router(cx))
         .with_state(hub)
         .merge(proxy::router(&proxy::upstream_from_env()))
         .fallback_service(tower_http::services::ServeDir::new(web_dir()).fallback(
@@ -1134,6 +1136,8 @@ async fn main() -> anyhow::Result<()> {
         Err(e) => eprintln!("change-set pruning: {e:#}"),
         _ => {}
     }
+    // Codex bridge (personal): its own connection task; no hub lock involved
+    let cx = codex::Codex::start(hub.cfg.codex.clone(), codex::Timing::default());
     let shared: Shared = Arc::new(Mutex::new(hub));
     // config.toml is re-read when it changes (`hw project add/rm`, hand edits);
     // an invalid file is reported and the running config kept
@@ -1141,6 +1145,7 @@ async fn main() -> anyhow::Result<()> {
         let h = shared.clone();
         let path = cfg.clone();
         let hosts = hosts.clone();
+        let cx = cx.clone();
         tokio::task::spawn_blocking(move || {
             let mtime = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
             let mut last = mtime(&path);
@@ -1154,6 +1159,7 @@ async fn main() -> anyhow::Result<()> {
                 match Config::load(&path) {
                     Ok(c) => {
                         hosts.set(&c.allowed_hosts);
+                        cx.set_cfg(c.codex.clone());
                         if let Ok(mut hub) = h.lock() {
                             hub.cfg = c;
                             eprintln!("config reloaded from {}", path.display());
@@ -1203,7 +1209,7 @@ async fn main() -> anyhow::Result<()> {
         let h = shared.clone();
         std::thread::spawn(move || ai_worker(h));
     }
-    let app = router(shared, hosts);
+    let app = router(shared, hosts, cx);
     eprintln!("hub-server listening on http://{addr}");
     axum::serve(l, app)
         .with_graceful_shutdown(async {

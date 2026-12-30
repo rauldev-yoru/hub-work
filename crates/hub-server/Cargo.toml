@@ -14,7 +14,9 @@ anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 axum.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "process"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake"] }
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 tower-http = { version = "0.6", features = ["fs"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 

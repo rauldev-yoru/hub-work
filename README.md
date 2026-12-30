@@ -47,6 +47,7 @@ Comparación exacta de `host[:puerto]` sin mayúsculas/minúsculas, sin comodine
 | POST | `/api/projects/{p}/worktrees/{sel}/validate` | arranca en segundo plano → `{report_id, status: running}` |
 | GET | `/api/projects/{p}/worktrees/{sel}/report` | último reporte (`running`/`ok`/`fail`/`interrupted`) |
 | GET | `/api/opencode/overview[?fresh=1]` | sesiones OpenCode activas de todos los lados → worktree (ver abajo) |
+| GET / POST | `/api/codex/*` | puente **personal** a la app Codex de Windows (un app-server compartido vía enishi; sección opcional `[codex]`): hilos, prompts/wait/steer, aprobaciones (`accept*` exige `X-Hub-Action: 1`), uso, `overview`, SSE `events` |
 
 ### `GET /api/opencode/overview` (isla / homelab-hub)
 

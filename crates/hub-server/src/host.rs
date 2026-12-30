@@ -184,7 +184,8 @@ mod tests {
         .unwrap();
         let guard = super::HostGuard::new(3400, &cfg.allowed_hosts);
         let hub: Shared = Arc::new(Mutex::new(Hub::new(cfg, &d).unwrap()));
-        (router(hub, guard.clone()), guard, d)
+        let cx = crate::codex::Codex::new(None, Default::default());
+        (router(hub, guard.clone(), cx), guard, d)
     }
 
     /// `headers` are appended in order (two `host` entries = duplicate Host).

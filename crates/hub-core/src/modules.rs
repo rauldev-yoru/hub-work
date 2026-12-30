@@ -15,11 +15,39 @@ pub enum PieceSource {
     Plugin,
 }
 
+impl PieceSource {
+    /// Name used in the context files and `/api/modules`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PieceSource::StateFile(_) => "state_file",
+            PieceSource::Inline => "inline",
+            PieceSource::Plugin => "plugin",
+        }
+    }
+}
+
 /// v1 piece modes; v2 adds rule-based modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Always,
     Never,
+}
+
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Always => "always",
+            Mode::Never => "never",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Mode> {
+        match s {
+            "always" => Some(Mode::Always),
+            "never" => Some(Mode::Never),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -209,6 +237,26 @@ pub const CATALOG: &[&ModuleInfo] = &[
 
 pub fn get(id: &str) -> Option<&'static ModuleInfo> {
     CATALOG.iter().copied().find(|m| m.id == id)
+}
+
+/// A context piece by id, with the module that owns it.
+pub fn piece(id: &str) -> Option<(&'static ModuleInfo, &'static PieceInfo)> {
+    CATALOG
+        .iter()
+        .copied()
+        .find_map(|m| m.pieces.iter().find(|p| p.id == id).map(|p| (m, p)))
+}
+
+/// Whether the module has what it needs in `cfg` (web visibility, `/api/modules`).
+/// Plugin-only and config-less modules are always configured.
+pub fn configured(id: &str, cfg: &crate::config::Config) -> bool {
+    match id {
+        "work" => !cfg.projects.is_empty(),
+        "opencode" => cfg.opencode.server.is_some() || cfg.opencode.wsl.is_some(),
+        "codex" => cfg.codex.is_some(),
+        "pizarra" => cfg.pizarra.is_some(),
+        _ => true,
+    }
 }
 
 #[cfg(test)]

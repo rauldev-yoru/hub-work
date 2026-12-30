@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "rev": 0,
+  "defaults": {
+    "modules": ["work", "opencode", "island"],
+    "pieces": {}
+  },
+  "profiles": {}
+}

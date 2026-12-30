@@ -13,6 +13,7 @@ pub mod monitor;
 pub mod onboard;
 pub mod opencode;
 pub mod pizarra;
+pub mod profiles;
 pub mod state;
 pub mod unlock;
 pub mod zellij;

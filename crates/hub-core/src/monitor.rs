@@ -756,7 +756,7 @@ mod tests {
                 project: "p",
                 side: Side::Wsl,
                 branch: Some("b"),
-                path: "/home/raul/wt/b",
+                path: "/home/user/wt/b",
                 origin: Origin::Adopted,
                 port: None,
                 managed: false,

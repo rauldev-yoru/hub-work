@@ -65,7 +65,10 @@ pub struct OcSide {
 }
 
 fn default_wt() -> String {
-    "/mnt/c/Users/raulr/AppData/Local/Microsoft/WindowsApps/wt.exe".into()
+    // Resolved through the Windows PATH that WSL interop appends; set the full
+    // `/mnt/c/Users/<user>/AppData/Local/Microsoft/WindowsApps/wt.exe` when the
+    // WSL shell that runs the script (e.g. over ssh) lacks it.
+    "wt.exe".into()
 }
 fn default_distro() -> String {
     "Ubuntu".into()
@@ -1691,11 +1694,11 @@ mod tests {
             &oc,
             &c,
             Side::Wsl,
-            "/home/raul/Yape/wt/a b",
+            "/home/user/Yape/wt/a b",
             "ses_1",
             "OC a",
         );
-        assert!(s.contains("\"$wt\" -w 0 nt --title 'OC a' wsl.exe -d 'Ubuntu' --cd '/home/raul/Yape/wt/a b' -- \"$HOME\"/'.local/bin/oc-attach' 'http://127.0.0.1:4096' '/home/raul/Yape/wt/a b' 'ses_1' '~/.config/hub-work/oc.pw'"), "{s}");
+        assert!(s.contains("\"$wt\" -w 0 nt --title 'OC a' wsl.exe -d 'Ubuntu' --cd '/home/user/Yape/wt/a b' -- \"$HOME\"/'.local/bin/oc-attach' 'http://127.0.0.1:4096' '/home/user/Yape/wt/a b' 'ses_1' '~/.config/hub-work/oc.pw'"), "{s}");
         assert!(!s.to_lowercase().contains("opencode_password"));
         c.launcher = "/usr/local/bin/oc-attach".into();
         let s = attach_script(&oc, &c, Side::Server, "/srv/x", "ses_2", "OC");

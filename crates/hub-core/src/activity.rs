@@ -399,10 +399,10 @@ mod tests {
 
     #[test]
     fn path_matching_normalises_home() {
-        assert!(inside("/home/raul/Yape/wt/x/src", "/home/raul/Yape/wt/x"));
-        assert!(inside("~/Yape/wt/x", "/home/raul/Yape/wt/x"));
-        assert!(inside("/home/raul/Yape/wt/x/", "/home/raul/Yape/wt/x"));
-        assert!(!inside("/home/raul/Yape/wt/xy", "/home/raul/Yape/wt/x"));
+        assert!(inside("/home/user/Yape/wt/x/src", "/home/user/Yape/wt/x"));
+        assert!(inside("~/Yape/wt/x", "/home/user/Yape/wt/x"));
+        assert!(inside("/home/user/Yape/wt/x/", "/home/user/Yape/wt/x"));
+        assert!(!inside("/home/user/Yape/wt/xy", "/home/user/Yape/wt/x"));
     }
 
     #[test]

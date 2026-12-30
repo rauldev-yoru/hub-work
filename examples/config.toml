@@ -119,7 +119,7 @@ validate = [
 # URL as seen FROM that side. The hub reaches it with one curl per request run
 # on that side (WSL: through `ssh wsl-pc`, on demand; PC asleep = clear error).
 [opencode]
-wt = "/mnt/c/Users/raulr/AppData/Local/Microsoft/WindowsApps/wt.exe"  # "OpenCode en PC"
+wt = "/mnt/c/Users/<windows-user>/AppData/Local/Microsoft/WindowsApps/wt.exe"  # "OpenCode en PC" (default: wt.exe from the WSL PATH)
 wsl_distro = "Ubuntu"
 server_ssh = "homelab"     # ssh alias of the server as seen from WSL (TUI of server sessions)
 

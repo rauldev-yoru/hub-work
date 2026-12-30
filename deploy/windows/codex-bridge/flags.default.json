@@ -1,0 +1,13 @@
+[
+  "-c", "features.code_mode_host=true",
+  "app-server",
+  "--analytics-default-enabled",
+  "-c", "features.prefer_mxc=true",
+  "-c", "features.statsig_gates=true",
+  "-c", "plugins.codex-app-tools@openai-bundled.mcp_servers.codex_app.enabled=false",
+  "-c", "features.windows_sandbox_service=true",
+  "--plugin-mcp-launch-cwd", "unified-computer-use@openai-bundled", "cua_repl", "{CODEX_HOME}",
+  "--mcp-launch-cwd", "node_repl", "{APPX}\\app\\resources\\cua_node\\bin\\node_repl.exe", "{CODEX_HOME}",
+  "--mcp-launch-cwd", "artifact_session", "{APPX}\\app\\resources\\cua_node\\bin\\node_repl.exe", "{CODEX_HOME}",
+  "--listen", "ws://127.0.0.1:{PORT}"
+]

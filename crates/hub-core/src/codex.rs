@@ -246,6 +246,24 @@ pub fn default_name(prompt: &str) -> String {
     }
 }
 
+/// Max chars of a thread name in the injected `codex.live` context (D6).
+pub const CONTEXT_NAME_MAX: usize = 40;
+
+/// One-line name for the injected context: whitespace and control characters
+/// collapsed to single spaces, at most `max` chars (char-safe, `…` when cut).
+pub fn short_name(s: &str, max: usize) -> String {
+    let flat = s
+        .split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if flat.chars().count() <= max {
+        return flat;
+    }
+    let cut: String = flat.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
+}
+
 pub fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_string();
@@ -488,6 +506,9 @@ pub struct ThreadLive {
     /// text of the latest agent message (deltas aggregated)
     pub last_agent_message: String,
     pub updated_at: i64,
+    /// (turn id, ms when it was first seen in progress): age of a running turn
+    #[serde(skip)]
+    pub turn_seen: Option<(String, i64)>,
     #[serde(skip)]
     agent_item: Option<String>,
     #[serde(skip)]
@@ -744,6 +765,7 @@ impl Live {
                 });
                 t.last_agent_message.clear();
                 t.agent_item = None;
+                t.turn_seen = Some((ti.id.clone(), now_ms()));
                 ("turn_started", json!({ "turn": ti.id }), true)
             }
             "turn/completed" => {
@@ -882,6 +904,67 @@ impl Live {
             "connection",
             json!({ "state": state.as_str(), "error": error }),
         )
+    }
+
+    /// `codex.live` context data (docs/architecture.md §4.1, D6): pending approvals and
+    /// running turns as ids, kind, thread name (≤ [`CONTEXT_NAME_MAX`] chars) and age —
+    /// never prompts, paths, commands or diffs. Not connected → both lists empty
+    /// (nothing live can be trusted). A thread waiting on an approval is listed only
+    /// under `approvals`. `&mut`: the age of a turn whose `turn/started` was missed
+    /// counts from the first time it is seen here.
+    pub fn context(&mut self, state: ConnState, now: i64) -> Value {
+        let age = |ms: i64| ((now - ms).max(0) / 1000) as u64;
+        if state != ConnState::Connected {
+            return json!({ "state": state.as_str(), "approvals": [], "running": [] });
+        }
+        let name_of = |t: Option<&ThreadLive>| {
+            t.and_then(|t| t.name.as_deref())
+                .map(|n| short_name(n, CONTEXT_NAME_MAX))
+                .filter(|n| !n.is_empty())
+        };
+        let approvals: Vec<Value> = self
+            .pending_list()
+            .iter()
+            .map(|p| {
+                json!({
+                    "rid": p.rid,
+                    "thread": p.thread_id,
+                    "name": name_of(self.threads.get(&p.thread_id)),
+                    "kind": p.kind,
+                    "age_s": age(p.received_at),
+                })
+            })
+            .collect();
+        let waiting: std::collections::HashSet<&str> = self
+            .pending
+            .values()
+            .map(|p| p.thread_id.as_str())
+            .collect();
+        let mut running: Vec<(i64, String)> = vec![];
+        for t in self.threads.values_mut() {
+            let turn = t
+                .turn
+                .as_ref()
+                .filter(|ti| ti.active())
+                .map(|ti| ti.id.clone());
+            if (turn.is_none() && t.status != "active") || waiting.contains(t.id.as_str()) {
+                continue;
+            }
+            let key = turn.unwrap_or_default();
+            if t.turn_seen.as_ref().is_none_or(|(id, _)| *id != key) {
+                t.turn_seen = Some((key, now));
+            }
+            let since = t.turn_seen.as_ref().map_or(now, |(_, at)| *at);
+            running.push((since, t.id.clone()));
+        }
+        running.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        let running: Vec<Value> = running
+            .into_iter()
+            .map(|(since, id)| {
+                json!({ "thread": id, "name": name_of(self.threads.get(&id)), "age_s": age(since) })
+            })
+            .collect();
+        json!({ "state": state.as_str(), "approvals": approvals, "running": running })
     }
 
     /// Island/web overview: ids, states and kinds only — never titles,
@@ -1559,5 +1642,102 @@ mod tests {
             sandbox_policy("workspace-write", Some("C:\\p")),
             json!({"type":"workspaceWrite","writableRoots":["C:\\p"],"networkAccess":false})
         );
+    }
+
+    #[test]
+    fn short_names_are_one_line_and_char_safe() {
+        assert_eq!(short_name("  refactor\n parser\t", 40), "refactor parser");
+        let long = "ñ".repeat(50);
+        let n = short_name(&long, CONTEXT_NAME_MAX);
+        assert_eq!(n.chars().count(), 40);
+        assert!(n.ends_with('…') && n.starts_with("ñññ"));
+        assert_eq!(short_name(&"a".repeat(40), 40), "a".repeat(40));
+        assert_eq!(short_name("界".repeat(41).as_str(), 40).chars().count(), 40);
+        assert_eq!(short_name("word ".repeat(20).as_str(), 12), "word word w…");
+        assert_eq!(short_name("\u{7}\r\n", 40), "");
+    }
+
+    #[test]
+    fn context_lists_ids_names_kinds_and_ages_only() {
+        let mut l = Live::default();
+        let a = "019b0000-0000-7000-8000-000000000001";
+        let b = "019c0000-0000-7000-8000-000000000002";
+        l.upsert_thread(&json!({"id": a, "name": format!("refactor parser {}", "x".repeat(60)), "cwd": "C:\\secret\\path"}));
+        l.apply(
+            "turn/started",
+            &json!({"threadId": a, "turn": {"id": "t1"}}),
+        );
+        l.upsert_thread(&json!({"id": b, "name": "tests"}));
+        l.apply(
+            "turn/started",
+            &json!({"threadId": b, "turn": {"id": "t2"}}),
+        );
+        req(
+            &mut l,
+            json!(17),
+            "item/commandExecution/requestApproval",
+            json!({"threadId": a, "turnId": "t1", "itemId": "i", "command": "rm -rf C:\\x", "cwd": "C:\\secret\\path", "reason": "PROMPT TEXT"}),
+        );
+        let now = now_ms() + 61_000;
+        let v = l.context(ConnState::Connected, now);
+        assert_eq!(v["state"], "connected");
+        let ap = &v["approvals"][0];
+        assert_eq!(ap["rid"], "17");
+        assert_eq!(ap["thread"], a);
+        assert_eq!(ap["kind"], "command");
+        assert_eq!(ap["name"].as_str().unwrap().chars().count(), 40);
+        assert!(ap["name"].as_str().unwrap().ends_with('…'));
+        assert!((60..=62).contains(&ap["age_s"].as_u64().unwrap()));
+        assert_eq!(ap.as_object().unwrap().len(), 5);
+        // the thread waiting on the approval is not listed again as running
+        assert_eq!(v["running"].as_array().unwrap().len(), 1);
+        assert_eq!(v["running"][0]["thread"], b);
+        assert_eq!(v["running"][0]["name"], "tests");
+        assert_eq!(v["running"][0].as_object().unwrap().len(), 3);
+        let text = v.to_string();
+        for leak in ["rm -rf", "secret", "PROMPT", "t1", "t2"] {
+            assert!(!text.contains(leak), "{leak} leaked: {text}");
+        }
+        // not connected → nothing live
+        let off = l.context(ConnState::PcOffline, now);
+        assert_eq!(
+            off,
+            json!({"state": "pc_offline", "approvals": [], "running": []})
+        );
+        // completed turn + resolved approval → empty lists
+        l.resolve("17", "hub");
+        l.apply(
+            "turn/completed",
+            &json!({"threadId": a, "turn": {"id": "t1", "status": "completed"}}),
+        );
+        l.apply(
+            "turn/completed",
+            &json!({"threadId": b, "turn": {"id": "t2", "status": "completed"}}),
+        );
+        assert_eq!(
+            l.context(ConnState::Connected, now),
+            json!({"state": "connected", "approvals": [], "running": []})
+        );
+        // a turn whose turn/started was missed ages from the first time it is seen
+        l.upsert_thread(&json!({"id": b, "turns": [{"id": "t3", "status": "inProgress"}]}));
+        let v = l.context(ConnState::Connected, now);
+        assert_eq!(v["running"][0]["age_s"], 0);
+        let v = l.context(ConnState::Connected, now + 5_000);
+        assert_eq!(v["running"][0]["age_s"], 5);
+        // unnamed thread → name null
+        let c = "019d0000-0000-7000-8000-000000000003";
+        l.apply(
+            "turn/started",
+            &json!({"threadId": c, "turn": {"id": "t4"}}),
+        );
+        let v = l.context(ConnState::Connected, now + 5_000);
+        let row = v["running"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["thread"] == c)
+            .unwrap()
+            .clone();
+        assert_eq!(row["name"], Value::Null);
     }
 }

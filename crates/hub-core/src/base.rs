@@ -567,9 +567,7 @@ mod tests {
         assert!(kp.agent_up());
         assert!(!kp.key_loaded(), "another key must not count");
         assert_eq!(kp.others(), vec!["user@host (SHA256:HLx)".to_string()]);
-        let kp = KeyProbe::parse(&format!(
-            "{out}sshal=3072 SHA256:GCbXX raul rsa key (RSA)\n"
-        ));
+        let kp = KeyProbe::parse(&format!("{out}sshal=3072 SHA256:GCbXX dev rsa key (RSA)\n"));
         assert!(kp.key_loaded());
         assert_eq!(kp.others().len(), 1);
         // agent without identities prints a message line, not a key

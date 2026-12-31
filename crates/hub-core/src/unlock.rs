@@ -603,7 +603,7 @@ mod tests {
     fn parse_status_end_to_end() {
         let out = "key=0A83FEA0D365B0C0\nnow=10000\ngrip=AA\nki=S KEYINFO AA D - - 1 P - - -\nki=OK\n\
                    ttl=default-cache-ttl:24:0:x:3:3:N:600::7200\nttl=max-cache-ttl:24:2:x:3:3:N:7200::7200\n\
-                   sshkey=/h/.ssh/id_rsa\nsshfp=SHA256:GH\nsshagent=0\nsshal=256 SHA256:GH raul@pc (RSA)\n\
+                   sshkey=/h/.ssh/id_rsa\nsshfp=SHA256:GH\nsshagent=0\nsshal=256 SHA256:GH dev@pc (RSA)\n\
                    rec={\"gpg_at\":9000,\"gpg_ttl\":7200,\"gpg_source\":\"terminal\",\"ssh_at\":null,\"ssh_ttl\":null,\"ssh_source\":null}\n";
         let s = parse_status(out, true);
         let g = s.gpg.unwrap();
@@ -616,7 +616,7 @@ mod tests {
         assert!(parse_status(out, false).ssh.is_none());
         // only an unrelated key in the agent (real incident) → NOT loaded
         let other = out.replace(
-            "sshal=256 SHA256:GH raul@pc (RSA)",
+            "sshal=256 SHA256:GH dev@pc (RSA)",
             "sshal=256 SHA256:HL user@host (ED25519)",
         );
         let s = parse_status(&other, true);

@@ -1,6 +1,6 @@
 # Sample registry shared by the Rust publisher snapshot (contracts/context/sample/) and the
-# plugin tests. default/reviewer are what the 3a deploy writes; personal and lean are
-# test-only profiles (island only; work without the signing line).
+# plugin tests. default/reviewer are what the 3a deploy writes; personal is the shape of the
+# personal profile (Codex + island); lean is test-only (work without the signing line).
 version = 1
 rev = 2
 
@@ -14,7 +14,7 @@ modules = ["work", "opencode", "island"]
 modules = ["work", "opencode", "island"]
 
 [profiles.personal]
-modules = ["island"]
+modules = ["codex", "island"]
 
 [profiles.lean]
 modules = ["work"]

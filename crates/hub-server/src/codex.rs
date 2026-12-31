@@ -10,6 +10,7 @@
 //!   resets, which made the old bridge loop ~200k times).
 //! - Reconnect backoff 1 s → 60 s, reset after a healthy connection.
 //! - Journal: state transitions and errors only — never deltas or prompts.
+use crate::publisher::ContextBus;
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
@@ -29,7 +30,7 @@ use std::{
     convert::Infallible,
     sync::{
         atomic::{AtomicBool, AtomicI64, Ordering},
-        Arc, Mutex, MutexGuard, RwLock,
+        Arc, Mutex, MutexGuard, OnceLock, RwLock,
     },
     time::{Duration, Instant},
 };
@@ -96,6 +97,8 @@ struct Inner {
     wake: Notify,
     force: AtomicBool,
     rl_lock: tokio::sync::Mutex<()>,
+    /// wakes the context publisher (`codex.live`) on live changes
+    bus: OnceLock<ContextBus>,
 }
 
 /// Cheap handle shared by the supervisor task and the HTTP handlers.
@@ -151,6 +154,15 @@ impl IntoResponse for CxError {
 
 type CxResult = Result<Json<Value>, CxError>;
 
+/// Live events that change the `codex.live` context piece.
+const NOTIFY_KINDS: &[&str] = &[
+    "approval_requested",
+    "approval_resolved",
+    "turn_started",
+    "turn_completed",
+    "connection",
+];
+
 // ── connection manager ──────────────────────────────────────────────────────
 
 impl Codex {
@@ -183,6 +195,7 @@ impl Codex {
             wake: Notify::new(),
             force: AtomicBool::new(false),
             rl_lock: tokio::sync::Mutex::new(()),
+            bus: OnceLock::new(),
         }))
     }
 
@@ -222,8 +235,49 @@ impl Codex {
     }
 
     fn broadcast(&self, ev: Event) {
+        if NOTIFY_KINDS.contains(&ev.kind.as_str()) {
+            if let Some(bus) = self.0.bus.get() {
+                bus.notify("codex"); // debounced by the publisher
+            }
+        }
         // no receivers = nobody watching; never blocks the reader
         let _ = self.0.events.send(Arc::new(ev));
+    }
+
+    /// Tests: force a connection state and edit the live state directly.
+    #[cfg(test)]
+    pub fn test_live(&self, st: ConnState, f: impl FnOnce(&mut Live)) {
+        lock(&self.0.conn).state = st;
+        f(&mut lock(&self.0.live));
+    }
+
+    /// Tests: emit a live event as the reader would.
+    #[cfg(test)]
+    pub fn test_broadcast(&self, ev: Event) {
+        self.broadcast(ev);
+    }
+
+    /// Context publisher hook (set once by the codex module).
+    pub fn set_bus(&self, bus: ContextBus) {
+        let _ = self.0.bus.set(bus);
+    }
+
+    /// `codex.live` data: `(at, data)` in seconds. Answers from memory (the
+    /// publisher thread calls it). While something is pending/running `at` = now
+    /// (the plugin drops data older than 90 s; the publisher's 30 s tick keeps it
+    /// fresh); when both lists are empty `at` = the connection state's `since`, so
+    /// an idle hub never rewrites the context file.
+    pub fn live_context(&self) -> (u64, Value) {
+        let (state, since) = {
+            let c = lock(&self.0.conn);
+            (c.state, c.since)
+        };
+        let now = cx::now_ms();
+        let data = lock(&self.0.live).context(state, now);
+        let empty = data["approvals"].as_array().is_none_or(|a| a.is_empty())
+            && data["running"].as_array().is_none_or(|a| a.is_empty());
+        let at = if empty { since } else { now };
+        ((at.max(0) / 1000) as u64, data)
     }
 
     /// Journal + SSE only when the state or the error text changes.
@@ -2481,5 +2535,113 @@ exit 0
         // nothing to talk to: 503 with the state as code
         let (st, v) = http(&c, "GET", "/api/codex/threads", None, false).await;
         assert_eq!((st, v["code"].as_str()), (503, Some("connecting")));
+    }
+
+    fn notified(rx: &std::sync::mpsc::Receiver<crate::publisher::Msg>) -> usize {
+        rx.try_iter()
+            .filter(|m| matches!(m, crate::publisher::Msg::Notify("codex")))
+            .count()
+    }
+
+    #[test]
+    fn notify_only_on_context_relevant_events() {
+        let c = Codex::new(None, fast());
+        let (bus, rx) = ContextBus::new();
+        c.set_bus(bus);
+        for kind in NOTIFY_KINDS {
+            c.test_broadcast(Event {
+                seq: 1,
+                at: 0,
+                thread: None,
+                kind: kind.to_string(),
+                data: json!({}),
+            });
+            assert_eq!(notified(&rx), 1, "{kind}");
+        }
+        for kind in [
+            "agent_delta",
+            "command_output",
+            "diff",
+            "tokens",
+            "item_completed",
+            "rate_limits",
+        ] {
+            c.test_broadcast(Event {
+                seq: 1,
+                at: 0,
+                thread: None,
+                kind: kind.into(),
+                data: json!({}),
+            });
+            assert_eq!(notified(&rx), 0, "{kind}");
+        }
+    }
+
+    #[tokio::test]
+    async fn live_context_follows_the_wire() {
+        let e = env("ctx");
+        let f = fake().await;
+        let c = Codex::new(Some(e.cfg(&f.url)), fast());
+        let (bus, rx) = ContextBus::new();
+        c.set_bus(bus);
+        // not connected yet: empty lists, stable `at`
+        let (at0, v) = c.live_context();
+        assert_eq!(v["approvals"], json!([]));
+        assert_eq!(c.live_context().0, at0);
+        c.spawn_supervisor();
+        assert!(until(|| c.state() == ConnState::Connected, 5).await);
+        assert!(notified(&rx) >= 1, "connection change notifies");
+        let (_, v) = http(
+            &c,
+            "POST",
+            "/api/codex/threads",
+            Some(json!({"cwd":"C:\\p","prompt":"APPROVE run the whole test suite please"})),
+            false,
+        )
+        .await;
+        let id = v["thread_id"].as_str().unwrap().to_string();
+        let c2 = c.clone();
+        assert!(until(move || lock(&c2.0.live).pending.len() == 1, 5).await);
+        let (at, v) = c.live_context();
+        assert!(
+            at.abs_diff(cx::now_ms() as u64 / 1000) <= 1,
+            "fresh while pending"
+        );
+        assert_eq!(v["state"], "connected");
+        let ap = &v["approvals"][0];
+        assert_eq!(
+            (ap["thread"].as_str(), ap["kind"].as_str()),
+            (Some(id.as_str()), Some("command"))
+        );
+        assert_eq!(ap["name"], "APPROVE run the whole test suite please");
+        assert_eq!(v["running"], json!([]), "waiting thread listed once");
+        let text = v.to_string();
+        assert!(
+            !text.contains("npm test") && !text.contains("C:\\\\p"),
+            "{text}"
+        );
+        assert!(notified(&rx) >= 1, "approval_requested notifies");
+        let rid = ap["rid"].as_str().unwrap().to_string();
+        let (st, _) = http(
+            &c,
+            "POST",
+            &format!("/api/codex/approvals/{rid}/reply"),
+            Some(json!({"decision":"accept"})),
+            true,
+        )
+        .await;
+        assert_eq!(st, 200);
+        assert!(notified(&rx) >= 1, "approval_resolved notifies");
+        http(
+            &c,
+            "POST",
+            &format!("/api/codex/threads/{id}/wait?timeout=5"),
+            None,
+            false,
+        )
+        .await;
+        let (_, v) = c.live_context();
+        assert_eq!(v["approvals"], json!([]));
+        assert_eq!(v["running"], json!([]));
     }
 }

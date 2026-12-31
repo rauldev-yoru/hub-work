@@ -1,9 +1,19 @@
 {
   "generated_at": 1767132000,
   "modules": [
+    "codex",
     "island"
   ],
-  "pieces": [],
+  "pieces": [
+    {
+      "id": "codex.live",
+      "mode": "always"
+    },
+    {
+      "id": "codex.tools",
+      "mode": "always"
+    }
+  ],
   "profile": "personal",
   "rev": 2,
   "v": 1

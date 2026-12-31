@@ -52,7 +52,6 @@ impl ContextBus {
     }
 
     /// A module's inline data changed (debounced).
-    #[allow(dead_code)] // first caller: the codex module (phase 3b)
     pub fn notify(&self, module: &'static str) {
         let _ = self.tx.send(Msg::Notify(module));
     }

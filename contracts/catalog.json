@@ -82,7 +82,24 @@
   {
     "agent_facing": true,
     "id": "codex",
-    "pieces": [],
+    "pieces": [
+      {
+        "budget": 700,
+        "default_mode": "always",
+        "file": null,
+        "id": "codex.live",
+        "max_age_s": 90,
+        "source": "inline"
+      },
+      {
+        "budget": 120,
+        "default_mode": "always",
+        "file": null,
+        "id": "codex.tools",
+        "max_age_s": null,
+        "source": "plugin"
+      }
+    ],
     "requires": [],
     "section": "personal",
     "server": true,

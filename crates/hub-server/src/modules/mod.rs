@@ -21,7 +21,6 @@ pub struct App {
     /// homelab-hub base URL for the `/api/homelab/*` proxy
     pub homelab_upstream: String,
     /// wakes the context publisher when a module's inline data changes
-    #[allow(dead_code)] // first caller: the codex module (phase 3b)
     pub ctx_bus: ContextBus,
 }
 

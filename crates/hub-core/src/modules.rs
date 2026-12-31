@@ -162,7 +162,8 @@ pub const OPENCODE: ModuleInfo = ModuleInfo {
     section: "trabajo",
 };
 
-/// Personal profile; its tools and pieces (`cx_*`, `codex.live`) arrive in phase 3b.
+/// Personal profile: the Codex desktop app through `/api/codex/*` (the `codex.live`
+/// line with pending approvals and running turns; `cx_*` tools arrive with the plugin module).
 pub const CODEX: ModuleInfo = ModuleInfo {
     id: "codex",
     title: "Codex",
@@ -172,7 +173,16 @@ pub const CODEX: ModuleInfo = ModuleInfo {
     config_key: Some("codex"),
     config_parse: None,
     tools: &[],
-    pieces: &[],
+    pieces: &[
+        PieceInfo {
+            id: "codex.live",
+            default_mode: Mode::Always,
+            source: PieceSource::Inline,
+            budget: 700,
+            max_age_s: Some(90),
+        },
+        tools_piece("codex.tools"),
+    ],
     section: "personal",
 };
 

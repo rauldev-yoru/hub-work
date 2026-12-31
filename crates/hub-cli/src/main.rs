@@ -371,6 +371,13 @@ fn project_cmd(hub: &Hub, cfg_path: &std::path::Path, cmd: ProjectCmd, j: bool) 
             // never collide with the hub, homelab-hub, yomeru's dev unit, vite/next defaults
             let reserved = [3000, 5173, 7788, 8790, 8795, 8796];
             let port_base = onboard::free_port_base(&hub.cfg, 100, &reserved);
+            // public name of this server = host part of the first allowed_hosts entry
+            let public_host = hub
+                .cfg
+                .allowed_hosts
+                .first()
+                .and_then(|h| hub_core::hosts::HostPort::parse(h))
+                .map(|h| h.host().to_string());
             let p = onboard::propose(
                 &onboard::ProposeArgs {
                     name: &name,
@@ -380,6 +387,7 @@ fn project_cmd(hub: &Hub, cfg_path: &std::path::Path, cmd: ProjectCmd, j: bool) 
                     port_base,
                     server_clone: mode,
                     max_worktrees: max,
+                    public_host: public_host.as_deref(),
                 },
                 &det,
             );
@@ -561,7 +569,7 @@ fn main() -> Result<()> {
             viewer,
         } => {
             let l = if base {
-                hub.layout_base()
+                hub.layout_base()?
             } else {
                 hub.layout(cli.project.as_deref(), sel.as_deref(), viewer)?
             };

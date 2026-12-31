@@ -1500,11 +1500,13 @@ impl Hub {
                 (tabs, self.state.active()?)
             }
         };
+        let hub_url = self.cfg.zellij.resolve_hub_url(&self.cfg.allowed_hosts)?;
         Ok(crate::zellij::render(
             &tabs,
             focus,
             viewer,
             &self.cfg.zellij,
+            &hub_url,
             &self.cfg.wsl_host,
         ))
     }
@@ -1532,8 +1534,9 @@ impl Hub {
     }
 
     /// Base `hwz` layout: one plain terminal tab.
-    pub fn layout_base(&self) -> String {
-        crate::zellij::render_base(&self.cfg.zellij)
+    pub fn layout_base(&self) -> Result<String> {
+        let hub_url = self.cfg.zellij.resolve_hub_url(&self.cfg.allowed_hosts)?;
+        Ok(crate::zellij::render_base(&self.cfg.zellij, &hub_url))
     }
 
     /// Alt+p picker rows: managed worktrees of every project (active project
@@ -1666,7 +1669,11 @@ mod tests {
 
     #[test]
     fn zellij_layout_and_status_follow_hub_state() {
-        let f = fx_with(3, "watch_cmd = \"npx vitest\"\n");
+        let f = fx_top(
+            "allowed_hosts = [\"myhost.tailnet-name.ts.net:8796\"]\n",
+            3,
+            "watch_cmd = \"npx vitest\"\n",
+        );
         let a = f
             .hub
             .create(None, "a", Side::Server, Origin::Agent)
@@ -1682,6 +1689,8 @@ mod tests {
         assert!(l.contains("tab name=\"a\" focus=true {"));
         assert!(l.contains("\"-t\" \"homelab\""));
         assert!(l.contains("npx vitest"));
+        // no [zellij] hub_url: derived from allowed_hosts[0]
+        assert!(l.contains("hub_url \"https://myhost.tailnet-name.ts.net:8796\""));
         // all, viewed from the server: local cwd, focus on the active one
         let l = f.hub.layout(None, None, Some(Side::Server)).unwrap();
         assert_eq!(l.matches("    tab name=").count(), 2);
@@ -1707,6 +1716,29 @@ mod tests {
             .collect();
         assert_eq!(tabs, vec![("a", a.worktree.id), ("b", b.worktree.id)]);
         assert!(st.tabs.iter().all(|t| t.validation.is_none()));
+    }
+
+    #[test]
+    fn zellij_layouts_need_a_hub_url_source() {
+        // no [zellij] hub_url and no allowed_hosts: refuse instead of guessing a host
+        let f = fx_with(3, "");
+        f.hub
+            .create(None, "a", Side::Server, Origin::Agent)
+            .unwrap();
+        for e in [
+            f.hub.layout(None, Some("a"), None).unwrap_err(),
+            f.hub.layout_base().unwrap_err(),
+        ] {
+            let e = e.to_string();
+            assert!(e.contains("[zellij] hub_url"), "{e}");
+        }
+        // explicit [zellij] hub_url alone is enough
+        let f = fx_top("[zellij]\nhub_url = \"http://127.0.0.1:8795\"\n", 3, "");
+        assert!(f
+            .hub
+            .layout_base()
+            .unwrap()
+            .contains("hub_url \"http://127.0.0.1:8795\""));
     }
 
     #[test]

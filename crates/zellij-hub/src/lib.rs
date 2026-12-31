@@ -13,6 +13,18 @@
 use serde::Deserialize;
 
 pub const POLL_SECS: f64 = 5.0;
+
+/// Bar text when the layout gives the plugin no `hub_url` (there is no
+/// built-in host: the hub's layouts always pass it).
+pub const NO_HUB_URL: &str =
+    "hub: falta hub_url en la config del plugin (regenera el layout con el hub)";
+
+/// `hub_url` from the plugin configuration (trimmed, no trailing slash);
+/// `None` when missing or blank.
+pub fn hub_url_from(cfg: &std::collections::BTreeMap<String, String>) -> Option<String> {
+    let u = cfg.get("hub_url")?.trim().trim_end_matches('/');
+    (!u.is_empty()).then(|| u.to_string())
+}
 pub const MAX_BACKOFF_SECS: f64 = 60.0;
 
 #[derive(Debug, Clone, Deserialize, PartialEq)]
@@ -317,6 +329,21 @@ mod tests {
         assert_eq!(c.on_tick(0.0), vec![Action::FetchStatus]);
         assert!(c.on_status(Some(st(Some(1)))).is_empty());
         c
+    }
+
+    #[test]
+    fn hub_url_comes_only_from_the_plugin_config() {
+        use std::collections::BTreeMap;
+        let cfg = |v: Option<&str>| -> BTreeMap<String, String> {
+            v.map(|v| [("hub_url".to_string(), v.to_string())].into())
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            hub_url_from(&cfg(Some(" https://h.example:8796/ "))).as_deref(),
+            Some("https://h.example:8796")
+        );
+        assert_eq!(hub_url_from(&cfg(Some("  "))), None);
+        assert_eq!(hub_url_from(&cfg(None)), None);
     }
 
     #[test]

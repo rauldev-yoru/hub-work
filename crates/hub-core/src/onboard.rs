@@ -250,6 +250,9 @@ pub struct ProposeArgs<'a> {
     pub port_base: u16,
     pub server_clone: CloneMode,
     pub max_worktrees: usize,
+    /// public host name of this server (host part of the first `allowed_hosts`
+    /// entry): server-side `app_url` uses it so the app opens from other devices
+    pub public_host: Option<&'a str>,
 }
 
 /// Build the proposed config block from what was detected.
@@ -392,6 +395,12 @@ pub fn propose(a: &ProposeArgs, det: &Detected) -> Proposal {
                 .join(" + ")
         }
     ));
+    if a.side == Side::Server && dev.is_some() && a.public_host.is_none() {
+        notes.push(
+            "app_url points at 127.0.0.1 (no allowed_hosts, so no public name): edit it to open the app from other devices"
+                .into(),
+        );
+    }
     for n in &notes {
         t.push_str(&format!("# note: {n}\n"));
     }
@@ -418,7 +427,8 @@ pub fn propose(a: &ProposeArgs, det: &Detected) -> Proposal {
     if let Some(d) = &dev {
         t.push_str(&format!("dev_cmd = {}\n", tq(d)));
         if a.side == Side::Server {
-            t.push_str("app_url = \"http://homelab.tail108b7d.ts.net:{port}\"\n");
+            let host = a.public_host.unwrap_or("127.0.0.1");
+            t.push_str(&format!("app_url = \"http://{host}:{{port}}\"\n"));
         } else {
             t.push_str("app_url = \"http://localhost:{port}\"\n");
         }
@@ -564,6 +574,7 @@ mod tests {
             port_base: 3300,
             server_clone: CloneMode::Normal,
             max_worktrees: 5,
+            public_host: Some("myhost.tailnet-name.ts.net"),
         }
     }
 
@@ -586,11 +597,20 @@ mod tests {
         );
         assert!(t.contains("watch_cmd = \"cd frontend && npx vitest\""));
         assert!(t.contains("server_clone = \"normal\""));
+        // server app_url = the public host from allowed_hosts
+        assert!(t.contains("app_url = \"http://myhost.tailnet-name.ts.net:{port}\""));
         // the block is valid config
         let c = Config::parse(&format!("{}\n", t)).unwrap();
         let s = c.projects["yomeru"].server.as_ref().unwrap();
         assert_eq!(s.post_create.len(), 2);
         assert_eq!(c.projects["yomeru"].server_clone, CloneMode::Normal);
+        // no allowed_hosts: loopback + a note, never a built-in host
+        let mut a = args("yomeru");
+        a.public_host = None;
+        let t = propose(&a, &d).toml;
+        assert!(t.contains("app_url = \"http://127.0.0.1:{port}\""), "{t}");
+        assert!(t.contains("# note: app_url points at 127.0.0.1"), "{t}");
+        assert!(!t.contains("ts.net"), "{t}");
     }
 
     #[test]

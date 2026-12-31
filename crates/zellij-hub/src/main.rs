@@ -4,7 +4,7 @@
 //! (go_to_tab_name, set_selectable), WebAccess (GET status only — the plugin
 //! never changes the hub's active worktree).
 use std::collections::BTreeMap;
-use zellij_hub::{render_line, Action, Core, Status};
+use zellij_hub::{hub_url_from, render_line, Action, Core, Status, NO_HUB_URL};
 use zellij_tile::prelude::*;
 
 const TICK: f64 = 1.0;
@@ -12,7 +12,8 @@ const TICK: f64 = 1.0;
 #[derive(Default)]
 struct Plugin {
     core: Core,
-    hub_url: String,
+    /// `None` = layout without `hub_url`: no polling, the bar says so
+    hub_url: Option<String>,
     granted: bool,
     plugin_id: u32,
 }
@@ -24,10 +25,13 @@ impl Plugin {
         for a in actions {
             match a {
                 Action::FetchStatus => {
+                    let Some(hub_url) = &self.hub_url else {
+                        continue;
+                    };
                     let mut ctx = BTreeMap::new();
                     ctx.insert("kind".into(), "status".into());
                     web_request(
-                        format!("{}/api/zellij/status", self.hub_url),
+                        format!("{hub_url}/api/zellij/status"),
                         HttpVerb::Get,
                         BTreeMap::new(),
                         vec![],
@@ -42,12 +46,7 @@ impl Plugin {
 
 impl ZellijPlugin for Plugin {
     fn load(&mut self, configuration: BTreeMap<String, String>) {
-        self.hub_url = configuration
-            .get("hub_url")
-            .cloned()
-            .unwrap_or_else(|| "https://homelab.tail108b7d.ts.net:8796".into())
-            .trim_end_matches('/')
-            .to_string();
+        self.hub_url = hub_url_from(&configuration);
         self.plugin_id = get_plugin_ids().plugin_id;
         request_permission(&[
             PermissionType::ReadApplicationState,
@@ -123,6 +122,10 @@ impl ZellijPlugin for Plugin {
     fn render(&mut self, _rows: usize, cols: usize) {
         if !self.granted {
             print!("hub: concede permisos (y)");
+            return;
+        }
+        if self.hub_url.is_none() {
+            print!("{}", NO_HUB_URL.chars().take(cols).collect::<String>());
             return;
         }
         print!("{}", render_line(&self.core, cols));

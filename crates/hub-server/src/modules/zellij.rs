@@ -49,7 +49,7 @@ async fn zellij_picker(State(h): State<Shared>) -> ApiResult {
 async fn layout_base(State(h): State<Shared>) -> Response {
     let r = tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
         let hub = h.lock().map_err(|_| anyhow::anyhow!("hub lock poisoned"))?;
-        Ok(hub.layout_base())
+        hub.layout_base()
     })
     .await
     .map_err(anyhow::Error::from)

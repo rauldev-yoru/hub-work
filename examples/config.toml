@@ -58,7 +58,7 @@ worktree_root = "~/work-hub/wt/yape"
 port_base = 3200
 node_modules = "hardlink"
 dev_cmd = "npm run dev -- -p {port}"
-app_url = "http://homelab.tail108b7d.ts.net:{port}"
+app_url = "http://myhost.tailnet-name.ts.net:{port}"   # `hw project add` proposes the host of allowed_hosts[0]
 editor_url = "vscode://vscode-remote/ssh-remote+homelab{path}"
 # how the PC's VS Code reaches this server (Remote-SSH host alias)
 editor_remote = "ssh-remote+homelab"
@@ -94,7 +94,7 @@ interval_s = 300
 viewer = "wsl"            # side where Zellij runs
 server_host = "homelab"   # ssh alias reaching the server from that side (VS Code Remote-SSH)
 plugin = "file:~/.config/zellij/plugins/zellij-hub.wasm"
-hub_url = "https://homelab.tail108b7d.ts.net:8796"
+# hub_url = "https://myhost.tailnet-name.ts.net:8796"   # unset → "https://" + allowed_hosts[0]; neither → layouts fail
 
 # ── personal projects (`hw project add <path> --yes`, then tuned by hand) ──
 [projects.yomeru]

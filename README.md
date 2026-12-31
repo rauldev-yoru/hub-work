@@ -312,9 +312,16 @@ de "activo" en ambos sentidos.
 hw layout 19                 # un worktree (id o rama): una pestaña con su nombre de rama
 hw layout --all              # todos los worktrees gestionados, foco en el activo
 hw layout 19 --viewer server # generado para un Zellij que corre en el server
-curl -s https://homelab.tail108b7d.ts.net:8796/api/projects/yape/worktrees/19/layout > wt.kdl
-curl -s https://homelab.tail108b7d.ts.net:8796/api/zellij/layout > hub.kdl   # = --all (o /api/projects/{p}/layout)
+HUB=https://<host>.<tailnet>.ts.net:8796   # URL del hub (nombre de `tailscale serve` + puerto https)
+curl -s $HUB/api/projects/yape/worktrees/19/layout > wt.kdl
+curl -s $HUB/api/zellij/layout > hub.kdl   # = --all (o /api/projects/{p}/layout)
 ```
+
+**URL del hub** (`<host>.<tailnet>.ts.net` = tu nombre MagicDNS): los layouts le pasan al plugin
+`hub_url` = `[zellij] hub_url` si está definido; si no, `https://` + la primera entrada de
+`allowed_hosts` (el mismo `host:puerto` que ya acepta el hub). Sin ninguno de los dos, `hw layout`
+y `/api/.../layout` fallan con un error que dice qué configurar: no hay host por defecto.
+`hwz-pick` usa `$HUB_WORK_URL` o, si no está, el `hub_url` de `~/.config/zellij/layouts/hub.kdl`.
 
 Cada pestaña: `shell` (55 %) + pila con `dev` (tail -F del log del dev server que arranca el hub,
 `~/.local/state/hub-work/dev/<id>.log` del lado del worktree), `tests` (`watch_cmd` del lado;
@@ -335,7 +342,7 @@ Config (opcional, valores por defecto):
 viewer = "wsl"
 server_host = "homelab"
 plugin = "file:~/.config/zellij/plugins/zellij-hub.wasm"
-hub_url = "https://homelab.tail108b7d.ts.net:8796"
+# hub_url = "https://<host>.<tailnet>.ts.net:8796"   # sin definir: "https://" + allowed_hosts[0]
 
 [projects.yape.server]
 watch_cmd = "npx vitest --maxWorkers=2"   # panel tests (suspendido al abrir)
@@ -408,7 +415,7 @@ Instalación en WSL (Raul; Zellij ≥ 0.46.1, misma versión que `zellij-tile`):
 ```sh
 mkdir -p ~/.config/zellij/plugins ~/.config/zellij/layouts
 scp homelab:projects/hub-work/crates/zellij-hub/target/wasm32-wasip1/release/zellij-hub.wasm ~/.config/zellij/plugins/
-curl -s https://homelab.tail108b7d.ts.net:8796/api/zellij/layout > ~/.config/zellij/layouts/hub.kdl
+curl -s https://<host>.<tailnet>.ts.net:8796/api/zellij/layout > ~/.config/zellij/layouts/hub.kdl
 zellij --layout hub          # o: zellij -s hub --new-session-with-layout ~/.config/zellij/layouts/hub.kdl
 ```
 
@@ -416,7 +423,7 @@ La primera vez el plugin pide permisos (ReadApplicationState: pestañas/paneles;
 ChangeApplicationState: `go_to_tab_name`/`set_selectable`; WebAccess: solo `GET status`):
 enfocar la barra y pulsar `y`; Zellij los recuerda. Recargar el wasm en una sesión viva sin
 cerrarla (verificado en 0.46.1, recarga en sitio sin duplicar paneles):
-`zellij action start-or-reload-plugin -c hub_url=https://homelab.tail108b7d.ts.net:8796 file:$HOME/.config/zellij/plugins/zellij-hub.wasm`
+`zellij action start-or-reload-plugin -c hub_url=https://<host>.<tailnet>.ts.net:8796 file:$HOME/.config/zellij/plugins/zellij-hub.wasm`
 (la `-c` debe coincidir con la config del layout). Alternativa: salir (Ctrl+q) y `hwz`. Para regenerar tras crear o
 borrar worktrees: vuelve a bajar `hub.kdl` (o `zellij action new-tab --layout wt.kdl` para
 añadir solo uno). Para usar el plugin en layouts propios:
@@ -424,7 +431,7 @@ añadir solo uno). Para usar el plugin en layouts propios:
 ```kdl
 pane size=1 borderless=true {
     plugin location="file:~/.config/zellij/plugins/zellij-hub.wasm" {
-        hub_url "https://homelab.tail108b7d.ts.net:8796"
+        hub_url "https://<host>.<tailnet>.ts.net:8796"   // obligatorio: sin él la barra lo avisa
     }
 }
 ```

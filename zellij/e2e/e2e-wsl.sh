@@ -12,8 +12,10 @@ focused() { Z dump-layout | sed -n 's/^ *tab name="\([^"]*\)".*focus=true.*/\1/p
 step() { echo "== $*"; }
 mkdir -p $T/cfg/zellij/layouts $T/cache/zellij; : > $T/posts.log
 cp ~/.config/zellij/config.kdl $T/cfg/zellij/
-sed "s#https://homelab.tail108b7d.ts.net:8796#$M#" ~/.config/zellij/layouts/hub.kdl > $T/cfg/zellij/layouts/hub.kdl
-sed "s#https://homelab.tail108b7d.ts.net:8796#$M#" $T/wt19.kdl > $T/wt19-mock.kdl
+# point every plugin `hub_url "<whatever the real layout has>"` at the mock hub
+mock_url() { sed -E "s#^([[:space:]]*hub_url[[:space:]]+)\"[^\"]*\"#\\1\"$M\"#" "$1"; }
+mock_url ~/.config/zellij/layouts/hub.kdl > $T/cfg/zellij/layouts/hub.kdl
+mock_url $T/wt19.kdl > $T/wt19-mock.kdl
 cp ~/.cache/zellij/permissions.kdl $T/cache/zellij/
 python3 $T/mock_hub.py $P $T/posts.log $T/wt19-mock.kdl & MOCK=$!
 trap 'zellij delete-session --force hwze >/dev/null 2>&1; tmux kill-session -t hwze 2>/dev/null; kill $MOCK 2>/dev/null' EXIT

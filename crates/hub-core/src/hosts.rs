@@ -59,6 +59,11 @@ impl HostPort {
         Some(HostPort { host, port })
     }
 
+    /// Host part (lowercased; IPv6 keeps its brackets).
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
     fn matches(&self, o: &Self) -> bool {
         self.host == o.host
             && match (self.port, o.port) {

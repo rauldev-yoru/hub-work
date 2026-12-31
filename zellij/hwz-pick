@@ -6,12 +6,23 @@
 # lazygit; server worktrees go through `ssh -t homelab`).
 # Read-only toward the hub: never POSTs `use` (the hub's active worktree is
 # only changed by the web/API, `hw use` or the agent).
-# Needs curl, jq, fzf. Hub URL: $HUB_WORK_URL (default: the tailnet hub).
+# Needs curl, jq, fzf. Hub URL: $HUB_WORK_URL, else the `hub_url` of the hwz
+# base layout the hub generated (~/.config/zellij/layouts/hub.kdl); no default host.
 set -uo pipefail
-HUB="${HUB_WORK_URL:-https://homelab.tail108b7d.ts.net:8796}"
 VIEWER="${HUB_WORK_VIEWER:-wsl}"
 
 pause() { read -rsn1 -p "$1 (tecla para cerrar)"; echo; }
+
+HUB="${HUB_WORK_URL:-}"
+layout="${XDG_CONFIG_HOME:-$HOME/.config}/zellij/layouts/hub.kdl"
+if [ -z "$HUB" ]; then
+  HUB=$(sed -n 's/^[[:space:]]*hub_url[[:space:]]*"\([^"]*\)".*/\1/p' "$layout" 2>/dev/null | head -n 1)
+fi
+HUB="${HUB%/}"
+if [ -z "$HUB" ]; then
+  pause "falta la URL del hub: exporta HUB_WORK_URL (p. ej. https://<host>.<tailnet>.ts.net:8796) o baja el layout base a $layout"
+  exit 1
+fi
 
 # every worktree of every project (managed + externo), active project first;
 # rows sorted: hub active, then managed, then externo

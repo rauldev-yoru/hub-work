@@ -1,0 +1,339 @@
+[
+ {
+  "tool": {
+   "name": "cx_status",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "cx_status",
+    "description": "Codex bridge state: connected | connecting | pc_offline | bridge_down | not_configured, pending approvals, active threads.",
+    "parameters": {
+     "type": "object",
+     "properties": {},
+     "required": []
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "cx_threads",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "cx_threads",
+    "description": "Recent Codex threads (id, name, status, pending approvals); filter by project alias or cwd.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "cwd": {
+       "type": "string",
+       "description": "Absolute Windows path (C:\\...)."
+      },
+      "project": {
+       "type": "string",
+       "description": "Codex project alias from the hub config."
+      },
+      "limit": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 100
+      }
+     },
+     "required": []
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "cx_new",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "cx_new",
+    "description": "New Codex thread in Raul's desktop app (named, shown live in the app) + first prompt. project (alias) or cwd required. Async unless wait=true.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "prompt": {
+       "type": "string"
+      },
+      "project": {
+       "type": "string",
+       "description": "Codex project alias."
+      },
+      "cwd": {
+       "type": "string",
+       "description": "Absolute Windows path (when there is no alias)."
+      },
+      "name": {
+       "type": "string",
+       "description": "Short thread title (default: from the prompt)."
+      },
+      "model": {
+       "type": "string"
+      },
+      "effort": {
+       "type": "string"
+      },
+      "sandbox": {
+       "type": "string",
+       "enum": [
+        "workspace-write",
+        "read-only"
+       ],
+       "description": "Default workspace-write."
+      },
+      "wait": {
+       "type": "boolean",
+       "description": "Block until the turn ends (done=false = still running at timeout)."
+      },
+      "timeout": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 600,
+       "description": "Wait seconds (default 120, max 600)."
+      }
+     },
+     "required": [
+      "prompt"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "cx_prompt",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "cx_prompt",
+    "description": "New turn in a Codex thread. 409 turn_active = a turn is running: steer=true adds to it, or cx_interrupt / cx_wait first.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "thread": {
+       "type": "string",
+       "description": "Codex thread id (UUID, from cx_threads / cx_new)."
+      },
+      "text": {
+       "type": "string"
+      },
+      "steer": {
+       "type": "boolean"
+      },
+      "wait": {
+       "type": "boolean",
+       "description": "Block until the turn ends (done=false = still running at timeout)."
+      },
+      "timeout": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 600,
+       "description": "Wait seconds (default 120, max 600)."
+      }
+     },
+     "required": [
+      "thread",
+      "text"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "cx_wait",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "cx_wait",
+    "description": "Wait for the thread's current turn to finish; returns status + last agent message.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "thread": {
+       "type": "string",
+       "description": "Codex thread id (UUID, from cx_threads / cx_new)."
+      },
+      "timeout": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 600,
+       "description": "Wait seconds (default 120, max 600)."
+      }
+     },
+     "required": [
+      "thread"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "cx_messages",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "cx_messages",
+    "description": "Last n (default 10) history entries of a thread, NEWEST FIRST: turn outcome, agent text, commands, file changes.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "thread": {
+       "type": "string",
+       "description": "Codex thread id (UUID, from cx_threads / cx_new)."
+      },
+      "n": {
+       "type": "integer",
+       "minimum": 1,
+       "maximum": 200
+      }
+     },
+     "required": [
+      "thread"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "cx_approvals",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "cx_approvals",
+    "description": "Pending Codex approval requests (rid, thread, kind, command/files, reason).",
+    "parameters": {
+     "type": "object",
+     "properties": {},
+     "required": []
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "cx_reply",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "cx_reply",
+    "description": "Answer a Codex approval: accept | decline | cancel. Raul answers in the app or the hub; 'accept' ONLY with his explicit OK for THIS request in chat (raul_approved=true) — never on your own. 'decline' when he says no.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "request": {
+       "type": "string",
+       "description": "Approval request id (rid from cx_approvals)."
+      },
+      "decision": {
+       "type": "string",
+       "enum": [
+        "accept",
+        "decline",
+        "cancel"
+       ]
+      },
+      "raul_approved": {
+       "type": "boolean"
+      }
+     },
+     "required": [
+      "request",
+      "decision"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "cx_interrupt",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "cx_interrupt",
+    "description": "Stop the running turn of a Codex thread.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "thread": {
+       "type": "string",
+       "description": "Codex thread id (UUID, from cx_threads / cx_new)."
+      }
+     },
+     "required": [
+      "thread"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "cx_diff",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "cx_diff",
+    "description": "Diff of the thread's latest turn (live or from history; secret files redacted).",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "thread": {
+       "type": "string",
+       "description": "Codex thread id (UUID, from cx_threads / cx_new)."
+      }
+     },
+     "required": [
+      "thread"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "cx_focus",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "cx_focus",
+    "description": "Show a thread in the Codex app on Raul's PC (its sidebar/approval badge refresh only when the window gains focus). Only when Raul wants to see it. PC off = report, don't retry.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "thread": {
+       "type": "string",
+       "description": "Codex thread id (UUID, from cx_threads / cx_new)."
+      }
+     },
+     "required": [
+      "thread"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "tool": {
+   "name": "cx_usage",
+   "toolset": "hub_work",
+   "schema": {
+    "name": "cx_usage",
+    "description": "Codex quota (rate limits: used %, window, reset time).",
+    "parameters": {
+     "type": "object",
+     "properties": {},
+     "required": []
+    }
+   }
+  }
+ },
+ {
+  "hook": "pre_llm_call"
+ },
+ {
+  "hook": "on_human_input_request"
+ },
+ {
+  "hook": "on_human_input_resolved"
+ },
+ {
+  "on_unload": 1
+ }
+]

@@ -11,12 +11,13 @@ TIMEOUT = 120
 HOOK_TIMEOUT = 2
 
 
-def call(method: str, path: str, body: dict | None = None, headers: dict | None = None) -> dict:
+def call(method: str, path: str, body: dict | None = None, headers: dict | None = None,
+         timeout: float | None = None) -> dict:
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(API + path, data=data, method=method,
                                  headers={"content-type": "application/json", **(headers or {})})
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        with urllib.request.urlopen(req, timeout=timeout or TIMEOUT) as r:
             return {"ok": True, "data": json.loads(r.read() or b"null")}
     except urllib.error.HTTPError as e:
         try:

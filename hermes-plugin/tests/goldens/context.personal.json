@@ -1,0 +1,29 @@
+{
+ "no_data": {
+  "context": "[hub-work] Tools (deferred; call directly with tool_call, no search needed): cx_status(); cx_threads(cwd?, project?, limit?); cx_new(prompt, project?, cwd?, name?, model?, effort?, sandbox?, wait?, timeout?); cx_prompt(thread, text, steer?, wait?, timeout?); cx_wait(thread, timeout?); cx_messages(thread, n?); cx_approvals(); cx_reply(request, decision, raul_approved?); cx_interrupt(thread); cx_diff(thread); cx_focus(thread); cx_usage()"
+ },
+ "idle": {
+  "context": "[hub-work] Tools (deferred; call directly with tool_call, no search needed): cx_status(); cx_threads(cwd?, project?, limit?); cx_new(prompt, project?, cwd?, name?, model?, effort?, sandbox?, wait?, timeout?); cx_prompt(thread, text, steer?, wait?, timeout?); cx_wait(thread, timeout?); cx_messages(thread, n?); cx_approvals(); cx_reply(request, decision, raul_approved?); cx_interrupt(thread); cx_diff(thread); cx_focus(thread); cx_usage()"
+ },
+ "approval_and_running": {
+  "context": "[hub-work] Codex: 1 aprobación pendiente — file_change en «refactor parser» (019b0000-0000-7000-8000-000000000001, solicitud 17, hace 45 s); 1 turno en curso — «tests» (019c0000-0000-7000-8000-000000000002, hace 5 min). Raul responde en la app o el hub; tú solo aceptas (cx_reply accept, raul_approved=true) con su OK explícito para esa solicitud.\n[hub-work] Tools (deferred; call directly with tool_call, no search needed): cx_status(); cx_threads(cwd?, project?, limit?); cx_new(prompt, project?, cwd?, name?, model?, effort?, sandbox?, wait?, timeout?); cx_prompt(thread, text, steer?, wait?, timeout?); cx_wait(thread, timeout?); cx_messages(thread, n?); cx_approvals(); cx_reply(request, decision, raul_approved?); cx_interrupt(thread); cx_diff(thread); cx_focus(thread); cx_usage()"
+ },
+ "running_only": {
+  "context": "[hub-work] Codex: 1 turno en curso — 019c0000-0000-7000-8000-000000000002 (hace 1 h). Raul responde en la app o el hub; tú solo aceptas (cx_reply accept, raul_approved=true) con su OK explícito para esa solicitud.\n[hub-work] Tools (deferred; call directly with tool_call, no search needed): cx_status(); cx_threads(cwd?, project?, limit?); cx_new(prompt, project?, cwd?, name?, model?, effort?, sandbox?, wait?, timeout?); cx_prompt(thread, text, steer?, wait?, timeout?); cx_wait(thread, timeout?); cx_messages(thread, n?); cx_approvals(); cx_reply(request, decision, raul_approved?); cx_interrupt(thread); cx_diff(thread); cx_focus(thread); cx_usage()"
+ },
+ "many": {
+  "context": "[hub-work] Codex: 4 aprobaciones pendientes — command en «refactor parser» (019b0000-0000-7000-8000-000000000001, solicitud 1, hace 15 s), command en «refactor parser» (019b0000-0000-7000-8000-000000000001, solicitud 2, hace 25 s), command en «refactor parser» (019b0000-0000-7000-8000-000000000001, solicitud 3, hace 35 s), +1 más; 2 turnos en curso. Raul responde en la app o el hub; tú solo aceptas (cx_reply accept, raul_approved=true) con su OK explícito para esa solicitud.\n[hub-work] Tools (deferred; call directly with tool_call, no search needed): cx_status(); cx_threads(cwd?, project?, limit?); cx_new(prompt, project?, cwd?, name?, model?, effort?, sandbox?, wait?, timeout?); cx_prompt(thread, text, steer?, wait?, timeout?); cx_wait(thread, timeout?); cx_messages(thread, n?); cx_approvals(); cx_reply(request, decision, raul_approved?); cx_interrupt(thread); cx_diff(thread); cx_focus(thread); cx_usage()"
+ },
+ "untrusted_fields": {
+  "context": "[hub-work] Codex: 1 aprobación pendiente — file_change en «línea uno línea dos xxxxxxxxxxxxxxxxxxx…» (019b0000-0000-7000-8000-000000000001, solicitud r-1, hace 45 s). Raul responde en la app o el hub; tú solo aceptas (cx_reply accept, raul_approved=true) con su OK explícito para esa solicitud.\n[hub-work] Tools (deferred; call directly with tool_call, no search needed): cx_status(); cx_threads(cwd?, project?, limit?); cx_new(prompt, project?, cwd?, name?, model?, effort?, sandbox?, wait?, timeout?); cx_prompt(thread, text, steer?, wait?, timeout?); cx_wait(thread, timeout?); cx_messages(thread, n?); cx_approvals(); cx_reply(request, decision, raul_approved?); cx_interrupt(thread); cx_diff(thread); cx_focus(thread); cx_usage()"
+ },
+ "pc_offline": {
+  "context": "[hub-work] Tools (deferred; call directly with tool_call, no search needed): cx_status(); cx_threads(cwd?, project?, limit?); cx_new(prompt, project?, cwd?, name?, model?, effort?, sandbox?, wait?, timeout?); cx_prompt(thread, text, steer?, wait?, timeout?); cx_wait(thread, timeout?); cx_messages(thread, n?); cx_approvals(); cx_reply(request, decision, raul_approved?); cx_interrupt(thread); cx_diff(thread); cx_focus(thread); cx_usage()"
+ },
+ "stale": {
+  "context": "[hub-work] Tools (deferred; call directly with tool_call, no search needed): cx_status(); cx_threads(cwd?, project?, limit?); cx_new(prompt, project?, cwd?, name?, model?, effort?, sandbox?, wait?, timeout?); cx_prompt(thread, text, steer?, wait?, timeout?); cx_wait(thread, timeout?); cx_messages(thread, n?); cx_approvals(); cx_reply(request, decision, raul_approved?); cx_interrupt(thread); cx_diff(thread); cx_focus(thread); cx_usage()"
+ },
+ "never": {
+  "context": "[hub-work] Tools (deferred; call directly with tool_call, no search needed): cx_status(); cx_threads(cwd?, project?, limit?); cx_new(prompt, project?, cwd?, name?, model?, effort?, sandbox?, wait?, timeout?); cx_prompt(thread, text, steer?, wait?, timeout?); cx_wait(thread, timeout?); cx_messages(thread, n?); cx_approvals(); cx_reply(request, decision, raul_approved?); cx_interrupt(thread); cx_diff(thread); cx_focus(thread); cx_usage()"
+ }
+}

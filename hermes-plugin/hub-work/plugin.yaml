@@ -1,7 +1,7 @@
 name: hub-work
 version: 0.2.0
 manifest_version: 1
-description: "hub-work: inject the active worktree into every turn, expose hw_*/oc_* tools over the hub API, and publish 'agent waiting' state for the Shima island."
+description: "hub-work: inject the active worktree into every turn, expose hw_*/oc_* (work) and cx_* (personal Codex) tools over the hub API, and publish 'agent waiting' state for the Shima island."
 author: Yoru
 license: MIT OR Apache-2.0
 provides_tools:
@@ -27,6 +27,18 @@ provides_tools:
   - oc_interrupt
   - oc_diff
   - oc_open_pc
+  - cx_status
+  - cx_threads
+  - cx_new
+  - cx_prompt
+  - cx_wait
+  - cx_messages
+  - cx_approvals
+  - cx_reply
+  - cx_interrupt
+  - cx_diff
+  - cx_focus
+  - cx_usage
 provides_hooks:
   - pre_llm_call
   - pre_tool_call

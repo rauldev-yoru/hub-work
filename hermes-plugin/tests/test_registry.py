@@ -146,12 +146,18 @@ def test_personal_with_fallback_never_gets_work(env, monkeypatch, condition):
     cond = "registry" if condition == "corrupted" else condition
     _, ctx, _ = _personal_ctx(env, monkeypatch, {"fallback_modules": ["island"]}, condition=cond,
                               prepare=corrupt if condition == "corrupted" else None)
-    assert _tools(ctx) == set()
-    assert "pre_llm_call" not in ctx.hooks
+    # hub_down = its (old) registry file is still read: codex only, never work
+    want = {"cx_status"} if condition == "hub_down" else set()
+    assert {t for t in _tools(ctx) if t in want | WORK_TOOLS} == want
+    assert not any(t.startswith(("hw_", "oc_")) for t in _tools(ctx))
+    assert ("pre_llm_call" in ctx.hooks) == (condition == "hub_down")
+    if condition == "hub_down":
+        text = g._render(ctx, monkeypatch)["context"]
+        assert "Active project" not in text and "Firma WSL" not in text and "hw_" not in text
     # and as a comma string
     _, ctx, _ = _personal_ctx(env / "s", monkeypatch, {"fallback_modules": "island"}, condition=cond,
                               prepare=corrupt if condition == "corrupted" else None)
-    assert _tools(ctx) == set()
+    assert not any(t.startswith(("hw_", "oc_")) for t in _tools(ctx))
 
 
 def test_runtime_file_cannot_grant_modules_not_loaded(env, monkeypatch):
@@ -188,11 +194,14 @@ def test_corrupted_or_foreign_file_at_runtime_keeps_the_last_plan(env, monkeypat
 
 
 def test_settings_only_narrow(env, monkeypatch):
-    # registry grants island only: island_only/island can't add anything back
-    _, ctx, _ = _setup(env, monkeypatch, {"island_only": False, "island": True}, profile="personal")
+    # registry grants island only (defaults): island_only/island can't add anything back
+    _, ctx, _ = _setup(env, monkeypatch, {"island_only": False, "island": True}, profile="someone-new")
     assert _tools(ctx) == set()
-    _, ctx, _ = _setup(env / "b", monkeypatch, {"island": False}, profile="personal")
+    _, ctx, _ = _setup(env / "b", monkeypatch, {"island": False}, profile="someone-new")
     assert ctx.events == []
+    # island_only narrows the personal profile's [codex, island] to island
+    _, ctx, _ = _setup(env / "d", monkeypatch, {"island_only": True}, profile="personal")
+    assert _tools(ctx) == set() and "pre_llm_call" not in ctx.hooks
     # fallback can't widen past island_only either
     _, ctx, _ = _setup(env / "c", monkeypatch, {"island_only": True, "fallback_modules": ["work"]},
                        profile="personal", condition="missing")

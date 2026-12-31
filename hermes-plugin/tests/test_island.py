@@ -377,7 +377,9 @@ WORK_HOOKS = {"pre_llm_call", "pre_tool_call", "post_tool_call"}
 def test_register_default_tools_and_five_hooks(reg_env, idir):
     ctx = FakeCtx()
     plugin.register(ctx)
-    assert len(ctx.tools) == len(plugin.TOOLS) == 22
+    # default = work + opencode (22); plugin.TOOLS also lists the personal cx_* (12)
+    assert len(ctx.tools) == 22 and len(plugin.TOOLS) == 34
+    assert not any(t.startswith("cx_") for t in ctx.tools)
     assert set(ctx.hooks) == WORK_HOOKS | ISLAND_HOOKS
     assert len(reg_env) == 1
     ctx.hooks["on_human_input_request"](**payload(rid(1)))

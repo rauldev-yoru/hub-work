@@ -104,7 +104,20 @@
     "section": "personal",
     "server": true,
     "title": "Codex",
-    "tools": []
+    "tools": [
+      "cx_status",
+      "cx_threads",
+      "cx_new",
+      "cx_prompt",
+      "cx_wait",
+      "cx_messages",
+      "cx_approvals",
+      "cx_reply",
+      "cx_interrupt",
+      "cx_diff",
+      "cx_focus",
+      "cx_usage"
+    ]
   },
   {
     "agent_facing": true,

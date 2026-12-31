@@ -162,8 +162,8 @@ pub const OPENCODE: ModuleInfo = ModuleInfo {
     section: "trabajo",
 };
 
-/// Personal profile: the Codex desktop app through `/api/codex/*` (the `codex.live`
-/// line with pending approvals and running turns; `cx_*` tools arrive with the plugin module).
+/// Personal profile: the Codex desktop app through `/api/codex/*` (`cx_*` tools, the
+/// `codex.live` line with pending approvals and running turns).
 pub const CODEX: ModuleInfo = ModuleInfo {
     id: "codex",
     title: "Codex",
@@ -172,7 +172,20 @@ pub const CODEX: ModuleInfo = ModuleInfo {
     server: true,
     config_key: Some("codex"),
     config_parse: None,
-    tools: &[],
+    tools: &[
+        "cx_status",
+        "cx_threads",
+        "cx_new",
+        "cx_prompt",
+        "cx_wait",
+        "cx_messages",
+        "cx_approvals",
+        "cx_reply",
+        "cx_interrupt",
+        "cx_diff",
+        "cx_focus",
+        "cx_usage",
+    ],
     pieces: &[
         PieceInfo {
             id: "codex.live",
@@ -350,7 +363,7 @@ mod tests {
             .iter()
             .flat_map(|m| m.tools.iter().copied())
             .collect();
-        assert_eq!(manifest.len(), 22);
+        assert_eq!(manifest.len(), 34);
         assert_eq!(manifest, catalog);
     }
 

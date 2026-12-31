@@ -351,3 +351,21 @@ def test_hub_down_is_reported_not_raised(env, monkeypatch):
     mod, _ = r._pkg(env, monkeypatch)  # HUB_WORK_API = closed port
     out = json.loads({t.name: t.handler for t in mod.modules.codex.TOOLS}["cx_status"]({}))
     assert out["ok"] is False and "unreachable" in out["error"]
+
+
+def test_dryrun_personal_profile(env, monkeypatch):
+    import subprocess
+    import sys
+    st = g._state_dir(env, {})
+    r._context(st, "registry")
+    _live(LIVE_SCENARIOS["approval_and_running"])(st / "context")
+    run = subprocess.run(
+        [sys.executable, str(r.DRYRUN), "--profile", "personal", "--plugin-dir", str(g.PLUGIN_DIR), "--state-dir",
+         str(st), "--settings", json.dumps(PERSONAL_SETTINGS), "--now", str(NOW)],
+        capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stderr
+    out = json.loads(run.stdout)
+    assert out["tools"] == CX
+    assert out["hooks"] == ["pre_llm_call", "on_human_input_request", "on_human_input_resolved"]
+    golden = json.loads((g.GOLDENS / "context.personal.json").read_text())
+    assert out["context"] == golden["approval_and_running"]["context"]

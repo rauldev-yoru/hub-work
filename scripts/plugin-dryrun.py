@@ -15,7 +15,10 @@ plugin. Used at deploy to diff default/reviewer before/after:
   scripts/plugin-dryrun.py --profile default --plugin-dir <new> --now 1767132000 > after.json
   diff before.json after.json
 
---now freezes the clock while rendering (the signing line is time-relative).
+--now freezes the clock while rendering (the signing line is time-relative and inline data such as
+codex.live is dropped after its max age). A personal profile passes its plugin settings too:
+
+  scripts/plugin-dryrun.py --profile <personal> --settings '{"fallback_modules": ["island"]}'
 """
 from __future__ import annotations
 

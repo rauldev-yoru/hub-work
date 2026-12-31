@@ -5,6 +5,8 @@
   hub-server HTTP API (127.0.0.1:8795); pre/post_tool_call on `terminal` report heavy checks to
   the hub's activity monitor (fire-and-forget, never raises, never blocks the call).
 - opencode: oc_* tools over `/api/opencode/*`.
+- codex (personal profiles): cx_* tools over `/api/codex/*` + the `codex.live` line (pending
+  approvals, running turns) from the hub's inline context data.
 - island: on_human_input_request/resolved publish "agent waiting on Raul" for the Shima island
   (`island.py`).
 

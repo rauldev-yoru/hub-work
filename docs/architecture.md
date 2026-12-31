@@ -1,7 +1,7 @@
 # hub-work architecture: modules and profiles
 
-Status: phase 3a steps S0–S7 implemented (see §8.1 "Implementation notes" for where the code
-differs from the sketches); everything else is **design**. Line references point at the code as
+Status: phase 3a steps S0–S7 and phase 3b (codex module, §8.2) implemented (see §8.1/§8.2
+implementation notes for where the code differs from the sketches); everything else is **design**. Line references point at the code as
 of commit `db61ae4`.
 
 **Contents:**
@@ -45,7 +45,7 @@ Glossary:
 | Zellij | `zellij.rs`, `hub.rs:1470-1578`; wasm crate `crates/zellij-hub` (outside the workspace) | `main.rs:134-149, 630-675` | — | — | — | — |
 | Onboarding | `onboard.rs` | — (CLI only: `hw project add/rm/guard`) | — | — | — | — |
 | OpenCode | `opencode.rs` (`impl Hub` at `:1104`, `OverviewCache`) | `main.rs:777-1010`, static `ov()` `:984` | `opencode/` | `oc_*` (10) | listed in the tools line | `GET /api/opencode/overview` → homelab-hub `island_sources.py` (`fetch_oc_overview`) |
-| Codex (personal) | `codex.rs` (config, `Live`, normalization) | `codex.rs` (own `Codex` handle, supervisor task, `router<S>()` at `:1468`) | — (phase 4) | — (phase 3b: `cx_*`) | — (phase 3b) | `GET /api/codex/overview` exists; **not consumed yet** by homelab-hub |
+| Codex (personal) | `codex.rs` (config, `Live`, normalization) | `codex.rs` (own `Codex` handle, supervisor task, `router<S>()` at `:1468`) | — (phase 4) | `cx_*` (12, 3b) | `codex.live` + `codex.tools` (3b) | `GET /api/codex/overview` exists; **not consumed yet** by homelab-hub |
 | Pizarra | `pizarra.rs` | `pizarra.rs` (`router()` at `:129`, needs `Shared`) | `pizarra/` | — (agent-agnostic by design) | — | — |
 | Homelab proxy | — | `proxy.rs` (`/api/homelab/*`) | `system/` (Sistema, Servicios) | — | — | — |
 | Island "agent waiting" | — | — | — | — | `island.py` hooks `on_human_input_request/resolved` → `<hermes root>/cache/island/<profile>-<pid>.json` | read by homelab-hub `/api/island` |
@@ -716,6 +716,47 @@ modules = ["work"]
 - A skill for the personal profile (cx_* usage, approval rules).
 - Checks: personal tool list = `cx_*` only; context = tools line + Codex line only when non-empty;
   S0 goldens for work profiles still identical.
+
+**Status: implemented** (branch `feat/codex-module-3b`; deploy = Raul's registry/config steps + a
+gateway/dashboard restart). Implementation notes:
+
+- Catalog (`hub-core/src/modules.rs` `CODEX`): 12 tools `cx_status, cx_threads, cx_new, cx_prompt,
+  cx_wait, cx_messages, cx_approvals, cx_reply, cx_interrupt, cx_diff, cx_focus, cx_usage`; pieces
+  in render order `codex.live` (Inline, budget 700, `max_age_s` 90) then `codex.tools` (Plugin) —
+  state line first, tools line last, like `work`.
+- Data (`hub-core` `Live::context`): `{state, approvals:[{rid, thread, name, kind, age_s}],
+  running:[{thread, name, age_s}]}`. Names are one line and ≤ 40 chars (char-safe, `…`); `null`
+  when the thread has none. A thread waiting on an approval is listed only under `approvals`. Not
+  connected → both lists empty. The age of a running turn counts from `turn/started` (or from the
+  first time the hub sees it in progress). Never prompts, cwd, commands, reasons or diffs (tested).
+- `at` of the inline data: now while something is pending/running (the 30 s publisher tick keeps it
+  under `max_age_s`), the connection state's `since` while both lists are empty — an idle hub
+  never rewrites the file.
+- Notify: `Codex::broadcast` calls `ctx_bus.notify("codex")` for `approval_requested`,
+  `approval_resolved`, `turn_started`, `turn_completed` and `connection` (the publisher debounces
+  500 ms). The bus is set by `modules::codex::module()` (`Codex::set_bus`).
+- Renderer (`modules/codex/context.py`): ≤ 3 items in total, approvals first (`kind en «name»
+  (<thread id>, solicitud <rid>, hace N s|min|h|d)`), then running turns; a category left without
+  slots is only counted. Deviations from the §4.3 sketch: **full thread ids** (UUIDv7 prefixes are
+  timestamps shared by threads created close together, so `019b…` is ambiguous and not callable)
+  plus the request id (actionable for `cx_reply`); the closing rule names the tool call
+  (`cx_reply accept, raul_approved=true`) instead of "once". Ids are re-validated with the hub's
+  charsets and names re-cut, so a tampered file can't inject text. Example:
+
+  ```
+  [hub-work] Codex: 1 aprobación pendiente — file_change en «refactor parser» (019b0000-0000-7000-8000-000000000001, solicitud 17, hace 45 s); 1 turno en curso — «tests» (019c0000-0000-7000-8000-000000000002, hace 5 min). Raul responde en la app o el hub; tú solo aceptas (cx_reply accept, raul_approved=true) con su OK explícito para esa solicitud.
+  ```
+- Tool guards (client side, no HTTP when they fail): thread ids `[0-9A-Fa-f-]{8,64}`, request ids
+  `[A-Za-z0-9._:-]{1,80}`; `cx_new` sandbox only `workspace-write | read-only`; `cx_reply` decisions
+  `accept | decline | cancel` (no `acceptForSession`), `accept` only with `raul_approved=true`;
+  `X-Hub-Action` is sent only by an approved accept and by `cx_focus` (a UI action Raul asked for,
+  like `oc_open_pc`). Waits are capped at 600 s and `core/http.call` got a `timeout` argument so
+  the HTTP call outlives the hub-side wait.
+- Sample registry (`contracts/profiles.sample.toml`): `personal = [codex, island]` (the real shape).
+  Goldens `registrations.personal.json` / `context.personal.json` (settings `fallback_modules:
+  [island]`); the six S0 goldens are byte-identical. `scripts/plugin-dryrun.py --profile <p>
+  --settings '{"fallback_modules":["island"]}'` covers the personal profile.
+- Skill draft: `contrib/skills/codex-bridge/SKILL.md` (not installed by the repo).
 
 ### 8.3 Phase 4 and later
 

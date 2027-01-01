@@ -181,3 +181,19 @@ max_wait_secs = 600                  # cap of every `wait`
 
 [codex.projects]                     # alias → absolute Windows path (`project=` in the API)
 notes = 'C:\Users\YOU\Projects\notes'
+
+# Optional model/effort presets of the web's "Nuevo hilo" sheet (GET /api/codex/config).
+# Keep real model names in your private config only. Absent = no presets (the sheet
+# uses the [codex] defaults). id [A-Za-z0-9_-], label 1-40 chars, max 12 entries;
+# model/effort omitted = the [codex] default for that field.
+[[codex.presets]]
+id = "fast"
+label = "Rápido"
+model = "your-fast-model"            # placeholder: your real model id
+effort = "low"
+
+[[codex.presets]]
+id = "deep"
+label = "A fondo"
+model = "your-deep-model"            # placeholder
+effort = "high"

@@ -964,13 +964,32 @@ async fn threads(State(c): State<Codex>, Query(q): Query<ListQ>) -> CxResult {
         .map(|th| {
             let id = th.get("id").and_then(Value::as_str).unwrap_or_default();
             let pend = l.pending.values().filter(|p| p.thread_id == id).count();
-            cx::list_row(th, l.threads.get(id), pend)
+            with_project(&cfg, cx::list_row(th, l.threads.get(id), pend))
         })
         .collect();
     Ok(Json(json!({
         "threads": rows,
         "next_cursor": r.get("nextCursor").cloned().unwrap_or(Value::Null),
     })))
+}
+
+/// Adds `project`: alias of the configured project containing the row's
+/// `cwd` (`null` outside every project), so clients show aliases, not paths.
+fn with_project(cfg: &CodexCfg, mut row: Value) -> Value {
+    let alias = row
+        .get("cwd")
+        .and_then(Value::as_str)
+        .and_then(|c| cfg.alias_for(c));
+    if let Some(m) = row.as_object_mut() {
+        m.insert("project".into(), json!(alias));
+    }
+    row
+}
+
+/// New-thread sheet data: project aliases (+ path), defaults, sandboxes and the
+/// private `[[codex.presets]]`. Answers without a connection.
+async fn web_config(State(c): State<Codex>) -> CxResult {
+    Ok(Json(c.need_cfg()?.web_config()))
 }
 
 #[derive(Deserialize)]
@@ -1069,7 +1088,7 @@ async fn thread_get(
     Path(id): Path<String>,
     Query(q): Query<DetailQ>,
 ) -> CxResult {
-    c.need_cfg()?;
+    let cfg = c.need_cfg()?;
     thread_id(&id)?;
     c.connected()?;
     let th = c
@@ -1091,7 +1110,7 @@ async fn thread_get(
         .collect();
     let pend = pending.len();
     Ok(Json(json!({
-        "thread": cx::list_row(&th, live, pend),
+        "thread": with_project(&cfg, cx::list_row(&th, live, pend)),
         "live": live.map(|t| t.summary()),
         "approvals": pending,
         "events": events,
@@ -1333,6 +1352,35 @@ async fn approvals(State(c): State<Codex>) -> CxResult {
     ))
 }
 
+#[derive(Deserialize, Default)]
+struct ApprovalQ {
+    max: Option<usize>,
+}
+
+/// One pending request with the full detail: for file changes every file with
+/// kind, +/- and the proposed patch (secret files redacted, patches clipped to
+/// `max`, like `diff`). 404 = no longer pending.
+async fn approval_get(
+    State(c): State<Codex>,
+    Path(rid): Path<String>,
+    Query(q): Query<ApprovalQ>,
+) -> CxResult {
+    c.need_cfg()?;
+    if !cx::is_request_key(&rid) {
+        return Err(CxError::Bad("id de solicitud inválido".into()));
+    }
+    let max = q.max.unwrap_or(20_000).clamp(500, 200_000);
+    let state = c.state();
+    let p = lock(&c.0.live).pending.get(&rid).cloned().ok_or_else(|| {
+        CxError::NotFound(format!(
+            "solicitud '{rid}' no pendiente (ya respondida o expirada)"
+        ))
+    })?;
+    let mut v = p.detail(max);
+    v["state"] = json!(state.as_str());
+    Ok(Json(v))
+}
+
 #[derive(Deserialize)]
 struct ReplyReq {
     decision: Decision,
@@ -1460,9 +1508,23 @@ async fn usage(State(c): State<Codex>) -> CxResult {
 
 /// Island/web: ids, states and kinds only (no titles, prompts, paths, commands).
 async fn overview(State(c): State<Codex>) -> CxResult {
-    c.need_cfg()?;
+    let cfg = c.need_cfg()?;
     let state = c.state();
-    let mut v = lock(&c.0.live).overview();
+    let mut v = {
+        let l = lock(&c.0.live);
+        let mut v = l.overview();
+        // + the project ALIAS per thread (never the path)
+        if let Some(ts) = v["threads"].as_array_mut() {
+            for t in ts {
+                let cwd = t["id"]
+                    .as_str()
+                    .and_then(|id| l.threads.get(id))
+                    .and_then(|th| th.cwd.as_deref());
+                t["project"] = json!(cwd.and_then(|c| cfg.alias_for(c)));
+            }
+        }
+        v
+    };
     v["configured"] = json!(true);
     v["state"] = json!(state.as_str());
     if state != ConnState::Connected {
@@ -1528,6 +1590,7 @@ async fn events(State(c): State<Codex>, Query(q): Query<EventsQ>) -> Response {
 pub fn router<S: Clone + Send + Sync + 'static>(c: Codex) -> Router<S> {
     Router::new()
         .route("/api/codex/status", get(status))
+        .route("/api/codex/config", get(web_config))
         .route("/api/codex/connect", post(connect))
         .route("/api/codex/threads", get(threads).post(new_thread))
         .route("/api/codex/threads/{id}", get(thread_get))
@@ -1540,6 +1603,7 @@ pub fn router<S: Clone + Send + Sync + 'static>(c: Codex) -> Router<S> {
         .route("/api/codex/threads/{id}/archive", post(archive))
         .route("/api/codex/threads/{id}/focus", post(focus))
         .route("/api/codex/approvals", get(approvals))
+        .route("/api/codex/approvals/{rid}", get(approval_get))
         .route("/api/codex/approvals/{rid}/reply", post(reply))
         .route("/api/codex/usage", get(usage))
         .route("/api/codex/overview", get(overview))
@@ -1954,6 +2018,129 @@ exit 0
 
     // ── tests ────────────────────────────────────────────────────────────────
 
+    /// Phase 4.4: `GET config` (aliases, defaults, presets), `project` alias on
+    /// rows / detail / overview, and file-change approval detail with patches.
+    #[tokio::test]
+    async fn web_config_aliases_and_file_approval_detail() {
+        // not configured → 200 configured:false, like every other route
+        let off = Codex::new(None, fast());
+        let (st, v) = http(&off, "GET", "/api/codex/config", None, false).await;
+        assert_eq!((st, &v["configured"]), (200, &json!(false)));
+        let (st, _) = http(&off, "GET", "/api/codex/approvals/r1", None, false).await;
+        assert_eq!(st, 200);
+
+        let e = env("cfg");
+        let f = fake().await;
+        let mut cfg = e.cfg(&f.url);
+        cfg.projects.insert("p".into(), "C:\\p".into());
+        cfg.projects.insert("other".into(), "D:\\other".into());
+        cfg.presets = serde_json::from_value(json!([
+            {"id": "fast", "label": "Rápido", "model": "model-a", "effort": "low"},
+            {"id": "deep", "label": "A fondo", "effort": "high"}
+        ]))
+        .unwrap();
+        let c = Codex::start(Some(cfg), fast());
+        assert!(until(|| c.state() == ConnState::Connected, 5).await);
+
+        let (st, v) = http(&c, "GET", "/api/codex/config", None, false).await;
+        assert_eq!(st, 200);
+        assert_eq!(
+            v["projects"],
+            json!([{"alias": "other", "path": "D:\\other"}, {"alias": "p", "path": "C:\\p"}])
+        );
+        assert_eq!(
+            v["presets"][0],
+            json!({"id": "fast", "label": "Rápido", "model": "model-a", "effort": "low"})
+        );
+        assert_eq!(v["presets"][1]["model"], Value::Null);
+        assert_eq!(v["defaults"]["sandbox"], "workspace-write");
+        assert_eq!(v["sandboxes"], json!(["workspace-write", "read-only"]));
+        assert!(v.get("ws_url").is_none());
+
+        // project alias on rows, detail and overview
+        let (st, v) = http(
+            &c,
+            "POST",
+            "/api/codex/threads",
+            Some(json!({"project": "p", "prompt": "HOLD please"})),
+            false,
+        )
+        .await;
+        assert_eq!(st, 200, "{v}");
+        let t = v["thread_id"].as_str().unwrap().to_string();
+        let (_, v) = http(&c, "GET", "/api/codex/threads", None, false).await;
+        assert_eq!(v["threads"][0]["project"], "p");
+        let (_, v) = http(&c, "GET", &format!("/api/codex/threads/{t}"), None, false).await;
+        assert_eq!(v["thread"]["project"], "p");
+        let (_, v) = http(&c, "GET", "/api/codex/overview", None, false).await;
+        assert_eq!(
+            v["threads"][0],
+            json!({"id": t, "state": "running", "project": "p"})
+        );
+        assert!(
+            !v.to_string().contains("C:\\\\p"),
+            "overview never carries paths: {v}"
+        );
+
+        // file change: item/started (changes with diffs) then the approval request
+        f.push(json!({"jsonrpc":"2.0","method":"item/started","params":{"threadId":t,"turnId":"turn-1","item":{
+            "type":"fileChange","id":"fc-1","status":"inProgress","changes":[
+                {"path":"C:\\p\\src\\a.rs","kind":{"type":"update"},"diff":"@@ -1 +1,2 @@\n-old\n+new\n+more\n"},
+                {"path":"C:\\p\\.env","kind":{"type":"add"},"diff":"TOKEN=zzz\n"}]}}}));
+        f.push(
+            json!({"jsonrpc":"2.0","id":"fc-req","method":"item/fileChange/requestApproval",
+            "params":{"threadId":t,"turnId":"turn-1","itemId":"fc-1","reason":"write files"}}),
+        );
+        assert!(until(|| lock(&c.0.live).pending.contains_key("fc-req"), 5).await);
+        let list = approvals_of(&c).await;
+        assert_eq!(list[0]["files"], json!(["C:\\p\\src\\a.rs", "C:\\p\\.env"]));
+        assert_eq!(
+            list[0]["file_changes"][0],
+            json!({"path":"C:\\p\\src\\a.rs","kind":"update","additions":2,"deletions":1,"redacted":false})
+        );
+        assert_eq!(list[0]["file_changes"][1]["redacted"], true);
+        let text = serde_json::to_string(&list).unwrap();
+        assert!(
+            !text.contains("zzz") && !text.contains("+new"),
+            "no patches in the list"
+        );
+
+        let (st, v) = http(&c, "GET", "/api/codex/approvals/fc-req", None, false).await;
+        assert_eq!(st, 200, "{v}");
+        assert_eq!(v["state"], "connected");
+        assert_eq!(v["approval"]["kind"], "file_change");
+        assert_eq!(v["approval"]["reason"], "write files");
+        assert_eq!(v["files"][0]["patch"], "@@ -1 +1,2 @@\n-old\n+new\n+more\n");
+        assert_eq!(v["files"][1]["additions"], 1);
+        assert_eq!(
+            v["files"][1]["patch"],
+            "[contenido oculto: archivo de secretos]"
+        );
+        assert!(!v.to_string().contains("zzz"));
+        let (st, v) = http(&c, "GET", "/api/codex/approvals/fc-req?max=1", None, false).await;
+        assert_eq!(st, 200);
+        assert_eq!(
+            v["files"][0]["patch"], "@@ -1 +1,2 @@\n-old\n+new\n+more\n",
+            "max floor 500"
+        );
+        let (st, v) = http(&c, "GET", "/api/codex/approvals/nope", None, false).await;
+        assert_eq!((st, v["code"].as_str()), (404, Some("not_found")));
+        let (st, _) = http(&c, "GET", "/api/codex/approvals/a%20b", None, false).await;
+        assert_eq!(st, 400);
+        // answering still works and removes it from the detail route
+        let (st, _) = http(
+            &c,
+            "POST",
+            "/api/codex/approvals/fc-req/reply",
+            Some(json!({"decision": "decline"})),
+            false,
+        )
+        .await;
+        assert_eq!(st, 200);
+        let (st, _) = http(&c, "GET", "/api/codex/approvals/fc-req", None, false).await;
+        assert_eq!(st, 404);
+    }
+
     #[tokio::test]
     async fn handshake_new_thread_wait_and_reads() {
         let e = env("flow");
@@ -2130,7 +2317,11 @@ exit 0
         let rid = a[0]["rid"].as_str().unwrap().to_string();
         let (_, ov) = http(&c, "GET", "/api/codex/overview", None, false).await;
         assert_eq!(ov["approvals"][0]["kind"], "command");
-        assert_eq!(ov["threads"][0], json!({"id": id, "state": "waiting"}));
+        // `project`: additive (4.4); no alias configured in this test
+        assert_eq!(
+            ov["threads"][0],
+            json!({"id": id, "state": "waiting", "project": null})
+        );
         let ovs = ov.to_string();
         assert!(
             !ovs.contains("npm test") && !ovs.contains("C:\\\\p") && !ovs.contains("run tests")

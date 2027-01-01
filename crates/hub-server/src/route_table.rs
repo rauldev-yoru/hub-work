@@ -207,6 +207,7 @@ pub const ROUTES: &[(&str, &str, &[&str])] = &[
     ("/api/pizarra/config", "/api/pizarra/config", &["GET"]),
     ("/api/pc/screens", "/api/pc/screens", &["GET"]),
     ("/api/codex/status", "/api/codex/status", &["GET"]),
+    ("/api/codex/config", "/api/codex/config", &["GET"]),
     ("/api/codex/connect", "/api/codex/connect", &["POST"]),
     ("/api/codex/threads", "/api/codex/threads", &["GET", "POST"]),
     ("/api/codex/threads/{id}", "/api/codex/threads/1", &["GET"]),
@@ -251,6 +252,11 @@ pub const ROUTES: &[(&str, &str, &[&str])] = &[
         &["POST"],
     ),
     ("/api/codex/approvals", "/api/codex/approvals", &["GET"]),
+    (
+        "/api/codex/approvals/{rid}",
+        "/api/codex/approvals/r1",
+        &["GET"],
+    ),
     (
         "/api/codex/approvals/{rid}/reply",
         "/api/codex/approvals/r1/reply",

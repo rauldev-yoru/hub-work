@@ -45,6 +45,34 @@ pub struct CodexCfg {
     /// upper bound for every `wait` (seconds)
     #[serde(default = "default_wait")]
     pub max_wait_secs: u64,
+    /// model/effort presets of the web's new-thread sheet (`[[codex.presets]]`).
+    /// Private config only: model names never live in the public repo.
+    #[serde(default)]
+    pub presets: Vec<Preset>,
+}
+
+/// One `[[codex.presets]]` entry: a big touch target in the new-thread sheet.
+/// `model`/`effort` absent = the `[codex]` default for that field.
+#[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Preset {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<String>,
+}
+
+/// Max `[[codex.presets]]` entries.
+pub const MAX_PRESETS: usize = 12;
+
+fn valid_model(m: &str) -> bool {
+    is_name(m, "-_./:", 80)
+}
+
+fn valid_effort(e: &str) -> bool {
+    is_name(e, "", 16)
 }
 
 fn default_ws() -> String {
@@ -113,13 +141,38 @@ impl CodexCfg {
             bail!("codex: approvals_reviewer must be one of {REVIEWERS:?}");
         }
         if let Some(m) = &self.model {
-            if !is_name(m, "-_./:", 80) {
+            if !valid_model(m) {
                 bail!("codex: invalid model name");
             }
         }
         if let Some(e) = &self.effort {
-            if !is_name(e, "", 16) {
+            if !valid_effort(e) {
                 bail!("codex: invalid effort");
+            }
+        }
+        if self.presets.len() > MAX_PRESETS {
+            bail!("codex: at most {MAX_PRESETS} presets");
+        }
+        let mut seen = std::collections::HashSet::new();
+        for p in &self.presets {
+            if !is_name(&p.id, "-_", 40) {
+                bail!("codex: preset id '{}' must be [A-Za-z0-9_-] (≤ 40)", p.id);
+            }
+            if !seen.insert(p.id.as_str()) {
+                bail!("codex: duplicate preset id '{}'", p.id);
+            }
+            let label = p.label.trim();
+            if label.is_empty()
+                || p.label.chars().count() > 40
+                || p.label.chars().any(char::is_control)
+            {
+                bail!("codex: preset '{}' needs a label of 1-40 characters", p.id);
+            }
+            if p.model.as_deref().is_some_and(|m| !valid_model(m)) {
+                bail!("codex: preset '{}' has an invalid model name", p.id);
+            }
+            if p.effort.as_deref().is_some_and(|e| !valid_effort(e)) {
+                bail!("codex: preset '{}' has an invalid effort", p.id);
             }
         }
         for (k, v) in &self.projects {
@@ -158,6 +211,39 @@ impl CodexCfg {
             (None, Some(_)) => bail!("cwd must be an absolute Windows path (C:\\...)"),
             (None, None) => bail!("cwd or project is required"),
         }
+    }
+
+    /// Project alias whose path contains `cwd` (equal, or a parent folder of it;
+    /// case-insensitive, `/` = `\`; the longest path wins). `None` = outside
+    /// every configured project.
+    pub fn alias_for(&self, cwd: &str) -> Option<String> {
+        let norm = |p: &str| p.replace('/', "\\").trim_end_matches('\\').to_lowercase();
+        let c = norm(cwd);
+        if c.is_empty() {
+            return None;
+        }
+        self.projects
+            .iter()
+            .filter_map(|(alias, path)| {
+                let p = norm(path);
+                let inside = !p.is_empty()
+                    && (c == p || (c.starts_with(&p) && c[p.len()..].starts_with('\\')));
+                inside.then_some((p.len(), alias))
+            })
+            .max_by_key(|(len, _)| *len)
+            .map(|(_, a)| a.clone())
+    }
+
+    /// `GET /api/codex/config`: what the web's new-thread sheet offers (aliases with
+    /// their path as subtitle, defaults, sandboxes, presets). No connection data.
+    pub fn web_config(&self) -> Value {
+        json!({
+            "configured": true,
+            "projects": self.projects.iter().map(|(a, p)| json!({ "alias": a, "path": p })).collect::<Vec<_>>(),
+            "defaults": { "model": self.model, "effort": self.effort, "sandbox": self.sandbox },
+            "sandboxes": SANDBOXES,
+            "presets": self.presets,
+        })
     }
 
     /// Fields whose change requires a new connection.
@@ -354,6 +440,8 @@ pub struct Pending {
     pub grant_root: Option<String>,
     /// files of the fileChange item (when its `item/started` was seen)
     pub files: Vec<String>,
+    /// same files with kind and +/- counts (`GET approvals/{rid}` adds the patches)
+    pub file_changes: Vec<FileChange>,
     /// decisions the client may send (empty = the kind's defaults)
     pub available_decisions: Vec<String>,
     pub received_at: i64,
@@ -408,6 +496,7 @@ impl Pending {
                 .map(|r| clip(&r, 1000)),
             grant_root: s(p, "grantRoot"),
             files: vec![],
+            file_changes: vec![],
             available_decisions: avail,
             received_at: now_ms(),
             permissions: p.get("permissions").cloned(),
@@ -512,7 +601,7 @@ pub struct ThreadLive {
     #[serde(skip)]
     agent_item: Option<String>,
     #[serde(skip)]
-    file_items: VecDeque<(String, Vec<String>)>,
+    file_items: VecDeque<(String, Vec<FileChange>)>,
     #[serde(skip)]
     pub events: VecDeque<Event>,
 }
@@ -659,8 +748,8 @@ impl Live {
     pub fn add_request(&mut self, id: &Value, method: &str, p: &Value) -> Option<Event> {
         let mut pend = Pending::from_request(id, method, p)?;
         if let (Some(item), Some(t)) = (&pend.item_id, self.threads.get(&pend.thread_id)) {
-            if let Some((_, files)) = t.file_items.iter().find(|(i, _)| i == item) {
-                pend.files = files.clone();
+            if let Some((_, changes)) = t.file_items.iter().find(|(i, _)| i == item) {
+                pend.set_changes(changes);
             }
         }
         let thread = pend.thread_id.clone();
@@ -808,15 +897,15 @@ impl Live {
                 let iid = s(item, "id").unwrap_or_default();
                 let t = self.thread_mut(&tid);
                 if ty == "fileChange" {
-                    let files = file_paths(item);
+                    let changes = file_changes(item);
                     t.file_items.retain(|(i, _)| *i != iid);
-                    t.file_items.push_back((iid.clone(), files.clone()));
-                    while t.file_items.len() > 50 {
+                    t.file_items.push_back((iid.clone(), changes.clone()));
+                    while t.file_items.len() > FILE_ITEMS {
                         t.file_items.pop_front();
                     }
                     for pend in self.pending.values_mut() {
                         if pend.item_id.as_deref() == Some(&iid) && pend.files.is_empty() {
-                            pend.files = files.clone();
+                            pend.set_changes(&changes);
                         }
                     }
                 }
@@ -999,11 +1088,100 @@ impl Live {
 
 // ── normalization ───────────────────────────────────────────────────────────
 
-fn file_paths(item: &Value) -> Vec<String> {
+/// fileChange items remembered per thread (their files fill approvals that
+/// arrive after `item/started`).
+const FILE_ITEMS: usize = 50;
+/// Proposed patch kept per file of a fileChange item (the counts come from the
+/// full text before clipping).
+const PATCH_KEEP: usize = 64 * 1024;
+
+/// One file of a fileChange item: path, kind (`add` | `update` | `delete` | …)
+/// and +/- counts. The proposed patch is kept for `GET approvals/{rid}` only
+/// (never in lists, events or the injected context).
+#[derive(Debug, Serialize, Clone, PartialEq)]
+pub struct FileChange {
+    pub path: String,
+    pub kind: Option<String>,
+    pub additions: usize,
+    pub deletions: usize,
+    /// secret file (`.env*`, `.npmrc`, keys): its patch is never shown
+    pub redacted: bool,
+    #[serde(skip)]
+    pub patch: String,
+}
+
+/// +/- of one change. A unified diff counts its `+`/`-` lines; a plain body
+/// (no hunk header: what an `add`/`delete` may carry) counts as all added /
+/// all deleted lines.
+fn change_counts(kind: Option<&str>, diff: &str) -> (usize, usize) {
+    let hunks = diff.lines().any(|l| l.starts_with("@@"));
+    let n = diff.lines().count();
+    match kind {
+        Some("add") if !hunks => (n, 0),
+        Some("delete") if !hunks => (0, n),
+        _ => count_lines(diff),
+    }
+}
+
+fn file_changes(item: &Value) -> Vec<FileChange> {
     item.get("changes")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|c| s(c, "path")).collect())
-        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let path = s(c, "path")?;
+            let kind = c.get("kind").and_then(|k| match k {
+                Value::String(s) => Some(s.clone()),
+                other => other
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            });
+            let diff = s(c, "diff").unwrap_or_default();
+            let (additions, deletions) = change_counts(kind.as_deref(), &diff);
+            let redacted = crate::opencode::is_secret(&path.replace('\\', "/"));
+            Some(FileChange {
+                patch: if redacted {
+                    String::new()
+                } else {
+                    clip(&diff, PATCH_KEEP)
+                },
+                path,
+                kind,
+                additions,
+                deletions,
+                redacted,
+            })
+        })
+        .collect()
+}
+
+impl Pending {
+    fn set_changes(&mut self, changes: &[FileChange]) {
+        self.files = changes.iter().map(|c| c.path.clone()).collect();
+        self.file_changes = changes.to_vec();
+    }
+
+    /// `GET approvals/{rid}`: the request plus, for file changes, every file with
+    /// its proposed patch — secret files replaced by the lock note, the rest
+    /// clipped to `max` bytes (the same rules as the thread diff).
+    pub fn detail(&self, max: usize) -> Value {
+        let files: Vec<Value> = self
+            .file_changes
+            .iter()
+            .map(|f| {
+                json!({
+                    "path": f.path,
+                    "kind": f.kind,
+                    "additions": f.additions,
+                    "deletions": f.deletions,
+                    "redacted": f.redacted,
+                    "patch": if f.redacted { SECRET_NOTE.to_string() } else { clip(&f.patch, max) },
+                })
+            })
+            .collect();
+        json!({ "approval": self, "files": files })
+    }
 }
 
 fn text_of_content(v: Option<&Value>) -> String {
@@ -1321,6 +1499,10 @@ mod tests {
         let cx = c.codex.expect("[codex] in examples/config.toml");
         assert_eq!(cx.ws_url, "ws://127.0.0.1:4501");
         assert!(cx.projects.contains_key("notes"));
+        assert_eq!(
+            cx.presets.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            ["fast", "deep"]
+        );
         assert!(crate::config::Config::parse("[codex]\nws_url = \"wss://x\"\n").is_err());
         assert!(crate::config::Config::parse("").unwrap().codex.is_none());
     }
@@ -1375,6 +1557,154 @@ mod tests {
 
     fn req(live: &mut Live, id: Value, method: &str, p: Value) -> Event {
         live.add_request(&id, method, &p).unwrap()
+    }
+
+    #[test]
+    fn presets_parse_validate_and_default_empty() {
+        assert!(cfg().presets.is_empty());
+        let c = toml::from_str::<CodexCfg>(
+            "[[presets]]\nid = 'fast'\nlabel = 'Rápido'\nmodel = 'model-a'\neffort = 'low'\n\
+             [[presets]]\nid = 'deep'\nlabel = 'A fondo'\neffort = 'high'\n",
+        )
+        .unwrap();
+        c.validate().unwrap();
+        assert_eq!(c.presets.len(), 2);
+        assert_eq!(c.presets[1].model, None);
+        let bad = |t: &str| {
+            toml::from_str::<CodexCfg>(t)
+                .map(|c| c.validate().is_err())
+                .unwrap_or(true)
+        };
+        assert!(bad("[[presets]]\nid = 'a b'\nlabel = 'x'\n"));
+        assert!(bad("[[presets]]\nid = 'a'\nlabel = ''\n"));
+        assert!(bad(
+            "[[presets]]\nid = 'a'\nlabel = 'x'\nmodel = 'bad model'\n"
+        ));
+        assert!(bad(
+            "[[presets]]\nid = 'a'\nlabel = 'x'\neffort = 'very-high'\n"
+        ));
+        assert!(bad(
+            "[[presets]]\nid = 'a'\nlabel = 'x'\n[[presets]]\nid = 'a'\nlabel = 'y'\n"
+        ));
+        assert!(bad("[[presets]]\nid = 'a'\nlabel = 'x'\nnope = 1\n"));
+        let many: String = (0..=MAX_PRESETS)
+            .map(|i| format!("[[presets]]\nid = 'p{i}'\nlabel = 'x'\n"))
+            .collect();
+        assert!(bad(&many));
+    }
+
+    #[test]
+    fn alias_for_cwd() {
+        let mut c = cfg();
+        c.projects.insert(
+            "notes-sub".into(),
+            "C:\\Users\\you\\Projects\\notes\\sub".into(),
+        );
+        c.projects
+            .insert("proj".into(), "C:\\Users\\you\\Projects".into());
+        assert_eq!(
+            c.alias_for("C:\\Users\\you\\Projects\\notes").as_deref(),
+            Some("notes")
+        );
+        assert_eq!(
+            c.alias_for("c:/users/YOU/projects/notes/src/").as_deref(),
+            Some("notes")
+        );
+        assert_eq!(
+            c.alias_for("C:\\Users\\you\\Projects\\notes\\sub\\x")
+                .as_deref(),
+            Some("notes-sub")
+        );
+        assert_eq!(
+            c.alias_for("C:\\Users\\you\\Projects\\notesX").as_deref(),
+            Some("proj")
+        );
+        assert_eq!(c.alias_for("D:\\other"), None);
+        assert_eq!(c.alias_for(""), None);
+    }
+
+    #[test]
+    fn web_config_shape() {
+        let mut c = cfg();
+        c.model = Some("model-a".into());
+        c.presets.push(Preset {
+            id: "fast".into(),
+            label: "Rápido".into(),
+            model: None,
+            effort: Some("low".into()),
+        });
+        assert_eq!(
+            c.web_config(),
+            json!({
+                "configured": true,
+                "projects": [{"alias": "notes", "path": "C:\\Users\\you\\Projects\\notes"}],
+                "defaults": {"model": "model-a", "effort": null, "sandbox": "workspace-write"},
+                "sandboxes": ["workspace-write", "read-only"],
+                "presets": [{"id": "fast", "label": "Rápido", "model": null, "effort": "low"}],
+            })
+        );
+    }
+
+    #[test]
+    fn file_change_approval_detail_counts_and_redacts() {
+        let mut l = Live::default();
+        let big = format!("@@ -1 +1,2 @@\n-a\n+b\n+{}\n", "x".repeat(300));
+        l.apply(
+            "item/started",
+            &json!({"threadId":"t1","turnId":"u1","item":{"type":"fileChange","id":"i1","changes":[
+                {"path":"src\\a.rs","kind":{"type":"update"},"diff":big},
+                {"path":"new.txt","kind":{"type":"add"},"diff":"one\ntwo\nthree\n"},
+                {"path":"old.txt","kind":"delete","diff":"gone\n"},
+                {"path":"C:\\p\\.env.local","kind":{"type":"update"},"diff":"@@ -1 +1 @@\n-K=1\n+K=supersecret\n"}
+            ]}}),
+        );
+        l.add_request(
+            &json!("r9"),
+            "item/fileChange/requestApproval",
+            &json!({"threadId":"t1","turnId":"u1","itemId":"i1","reason":"write"}),
+        )
+        .unwrap();
+        let p = l.pending_list().remove(0);
+        // the F2/3b field stays a list of paths
+        assert_eq!(
+            p.files,
+            vec!["src\\a.rs", "new.txt", "old.txt", "C:\\p\\.env.local"]
+        );
+        let list = serde_json::to_value(&p).unwrap();
+        assert_eq!(
+            list["file_changes"][0],
+            json!({"path":"src\\a.rs","kind":"update","additions":2,"deletions":1,"redacted":false})
+        );
+        assert_eq!(list["file_changes"][1]["additions"], 3);
+        assert_eq!(list["file_changes"][2]["kind"], "delete");
+        assert_eq!(list["file_changes"][2]["deletions"], 1);
+        assert_eq!(list["file_changes"][3]["redacted"], true);
+        assert!(
+            !list.to_string().contains("supersecret"),
+            "no patches in lists"
+        );
+        assert!(!list.to_string().contains("@@"), "no patches in lists");
+        let d = p.detail(100);
+        assert_eq!(d["approval"]["rid"], "r9");
+        let a = d["files"][0]["patch"].as_str().unwrap();
+        assert!(a.starts_with("@@ -1 +1,2 @@") && a.contains("… [+"), "{a}");
+        assert_eq!(d["files"][1]["patch"], "one\ntwo\nthree\n");
+        assert_eq!(d["files"][3]["patch"], SECRET_NOTE);
+        assert!(!d.to_string().contains("supersecret"));
+        // approval first, item/started later: filled then
+        let mut l = Live::default();
+        l.add_request(
+            &json!(3),
+            "item/fileChange/requestApproval",
+            &json!({"threadId":"t2","itemId":"i2"}),
+        );
+        l.apply(
+            "item/started",
+            &json!({"threadId":"t2","item":{"type":"fileChange","id":"i2","changes":[{"path":"b.rs","kind":{"type":"update"},"diff":"@@ -0,0 +1 @@\n+z\n"}]}}),
+        );
+        let p = l.pending_list().remove(0);
+        assert_eq!(p.files, vec!["b.rs"]);
+        assert_eq!(p.file_changes[0].additions, 1);
     }
 
     #[test]

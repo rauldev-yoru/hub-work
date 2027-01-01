@@ -761,8 +761,8 @@ gateway/dashboard restart). Implementation notes:
 
 ### 8.3 Phase 4 — design (web sections, Codex web module, island, quota alert)
 
-Status: steps **4.1–4.4 implemented** (branch `feat/phase-4-web`, notes and deviations in §8.3.11);
-4.5+ still design. Decisions D9–D22 (§9.2) are closed (all recommendations). Scope order (Raul): web
+Status: steps **4.1–4.4 implemented and deployed**; **4.5–4.6 implemented** (branch
+`feat/phase-4-codex-web`, notes in §8.3.12); 4.7+ still design. Decisions D9–D22 (§9.2) are closed (all recommendations). Scope order (Raul): web
 first; the two capability gaps (per-turn sandbox network access, raw RPC / MCP reload) come after
 and only their plug-in points are noted here (§8.3.8). Line references: commit `7008388`.
 
@@ -1000,6 +1000,51 @@ Codex backend (4.4):
   kept per file in memory, +/- counted before clipping). A change body without a `@@` hunk
   counts as all added (`add`) / all deleted (`delete`) lines — the wire shape of `add` diffs is
   UNVERIFIED against a real approval.
+
+#### 8.3.12 Implementation notes (4.5–4.6)
+
+Web (`web/src/modules/codex/`):
+
+- Main chunk only gets `overview.ts` (store over `GET /api/codex/overview`, polled only while a
+  shell piece subscribes: 5 s with an approval pending, 15 s otherwise, paused on hidden tabs) and
+  `CodexChip.tsx` (D12 chip, tile status, Personal `attention` + `summary`); everything else is the
+  lazy `CodexModule` chunk. The module calls `refreshOverview()` on its SSE events so the chip
+  follows the stream while the module is open. The chip is hidden on `#/codex` itself.
+- `ChipDef.active` (registry): a chip that renders only sometimes declares an external store
+  (`subscribe/get`); `Layout` drops the chip bar when no chip is active, so pages without chips keep
+  the padding they had. `Layout` also exposes `--chrome-top` / `--chrome-bottom` (space above /
+  below the page content) for modules that fill the viewport with their own scroll panes.
+- Files as planned in §8.3.2 plus `StateCard.tsx` and `util.ts`; no `lib/sse.ts` (only Codex uses
+  SSE: `useCodexLive.ts` holds the EventSource, resync, polling fallback and the event fan-out to the
+  open pane).
+- The composer always sends `steer:true` (the hub starts a turn when none runs), so the UI never
+  meets the 409 `turn_active` path; a `mode:"steer"` answer while the UI thought the thread idle
+  shows the mockup 11 toast.
+- `acceptForSession` (D14): shown when `available_decisions` contains it, or when the list is empty
+  for `file_change` / `permissions` (the kind defaults); for `command` only when offered explicitly.
+  Elicitation / user-input cards say "responde en la app" and offer only Descartar (decline).
+- The approval card's detail scrolls inside the card (max 58 % of the pane, 62 % on phones) while
+  its answer buttons stay visible; the footnote hides below 640 px.
+- Optimistic rules as in §8.3.3; the approval card keeps "Enviando…" until the reply returns
+  (removed on 200, 404 → toast + resync, other error → buttons back + toast).
+
+Backend (needed by D22, additive): thread rows and `threads/{id}` `.thread` carry `effort`
+(`reasoningEffort`) and `originator` (the starting client's `clientInfo.name`: `hub_work` for the
+hub, `Codex Desktop` for the app — verified read-only on the live app-server, archived hub threads
+show `hub_work`). The "Del hub" filter is `originator == "hub_work"`. The plugin passes the rows
+through unchanged (goldens untouched).
+
+Deviations from the mockups: the quota card has no "Avisos: 75 % · 90 % → Discord" line (that is
+step 4.7); the thread header shows alias · model · effort but not the sandbox (the app-server keeps
+the sandbox per turn, thread rows don't carry it); user bubbles say "Tú" (the history doesn't say
+which client sent a prompt); agent text is plain pre-wrap with `code` spans (no markdown rendering);
+the new-thread sheet is a centered dialog from 640 px (the shared `Sheet`), a bottom sheet below.
+
+Verification harness (outside the repo): a Node fake hub serves `web/dist`, a stateful fake of
+every `/api/codex/*` route (scenarios, SSE with `hello`, approvals pushed live, fake turns with
+deltas) and proxies other `/api/*` GETs to the live hub while refusing any non-GET; Playwright also
+aborts non-GET requests outside `/api/codex`. A read-only pass proxied every GET (SSE included) to
+the live hub with writes refused (0 attempted).
 
 ### 8.4 Risks and rollbacks
 

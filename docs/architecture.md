@@ -1,7 +1,8 @@
 # hub-work architecture: modules and profiles
 
 Status: phase 3a steps S0–S7 and phase 3b (codex module, §8.2) implemented (see §8.1/§8.2
-implementation notes for where the code differs from the sketches); everything else is **design**. Line references point at the code as
+implementation notes for where the code differs from the sketches); phase 4 is **designed** in §8.3
+with open decisions D9–D22 (§9.2); everything else is **design**. Line references point at the code as
 of commit `db61ae4`.
 
 **Contents:**
@@ -12,8 +13,8 @@ of commit `db61ae4`.
 5. Tool registration per profile (reloads, failure policy, legacy settings)
 6. Island / overview contributions
 7. Web sections contract
-8. Migration plan (phase 3a steps, then 3b / 4), risks, rollbacks
-9. Open decisions
+8. Migration plan (phase 3a steps, 3b, phase 4 design §8.3), risks, rollbacks
+9. Decisions (3a/3b closed; phase 4 open)
 
 Glossary:
 
@@ -528,8 +529,8 @@ Target:
   Modules are polled concurrently with a 4 s per-module deadline, so a slow WSL ssh (opencode) never
   delays codex. `scope` = the module's web section (`trabajo` / `personal` / `sistema`) so Shima can
   filter (e.g. hide personal items in a work view).
-- Per-module endpoints stay (backward compatible). homelab-hub switches to `/api/overview` when it
-  adds the codex source (phase 4); the consumer keeps whitelisting fields per module.
+- Per-module endpoints stay (backward compatible). Phase 4 proposes keeping them and deferring the
+  aggregator (§8.3.4, D16); the consumer keeps whitelisting fields per module.
 - A future personal Shima integration = a hub module with `section = "personal"`, an `overview()`
   payload, optional own endpoints for Shima, and (if the agent should see it) tools/pieces in the
   plugin — no core change.
@@ -758,14 +759,202 @@ gateway/dashboard restart). Implementation notes:
   --settings '{"fallback_modules":["island"]}'` covers the personal profile.
 - Skill draft: `contrib/skills/codex-bridge/SKILL.md` (not installed by the repo).
 
-### 8.3 Phase 4 and later
+### 8.3 Phase 4 — design (web sections, Codex web module, island, quota alert)
 
-- Web sections (§7), Codex web module, chips per section, `web/src/api.ts` → `modules/work`.
-- `GET /api/overview` + homelab-hub codex source + quota alert.
-- Later: context management page over `/api/profiles` + `/api/modules`; v2 rule modes; plugin writes
-  `<hermes root>/cache/hub-work/<profile>.loaded.json` so the page can show "restart required".
-- Opportunistic: move pizarra to the config snapshot (C6), label into `active.json` (C11), statics
-  into module structs (C4).
+Status: **design, not implemented.** Decisions D9–D22 (§9.2) are open. Scope order (Raul): web
+first; the two capability gaps (per-turn sandbox network access, raw RPC / MCP reload) come after
+and only their plug-in points are noted here (§8.3.8). Line references: commit `7008388`.
+
+#### 8.3.1 Inventory — web code that changes
+
+| File:line | Today | Phase 4 change |
+|---|---|---|
+| `web/src/modules/registry.tsx:11-22` | `ModuleDef` without section / server module / chips | + `section`, `serverModule`, `chips[]`, `pinned?` (§7 shape) |
+| `registry.tsx:24-80` | Flat `MODULES`; `agentes`/`media` placeholders at `:78-79` | Entries tagged per section; `codex` added; placeholders → D11 |
+| `registry.tsx:82` | `LIVE = MODULES.filter(component)` | `useModules()` = compiled ∩ `GET /api/modules` `configured` (fail-open when the call fails: it is Raul's UI) |
+| `web/src/shell/Home.tsx:21-34` | One grid of every tile | One group per section (header + summary + grid); empty section hidden |
+| `web/src/shell/Layout.tsx:8` | Nav = Inicio + every live module | Nav = current section's modules (+ section switcher, D9) + pinned modules (D10) |
+| `Layout.tsx:19-24` | `UnlockChip` + `ActivityIndicator` hardcoded on every page | Chips from the registry by scope: `section` (only that section's pages + Home) or `global` |
+| `Layout.tsx:38-42` | Bottom bar with every module (< md) | Bottom bar = current section + a "Secciones" button (sheet) |
+| `web/src/App.tsx:13` | Route lookup in `LIVE` | Lookup in the compiled list (a deep link to a hidden module shows "no configurado", never 404) |
+| `web/src/modules/tileStatus.tsx:24-35` | `WorkStatus` (fetches `/api/active`) next to homelab tiles | Moves to `modules/work/`; `SystemStatus`/`ServicesStatus` to `modules/system/` |
+| `web/src/api.ts` (218 lines) | Work API + types at the root; own `req()` `:172-182` | → `modules/work/api.ts`; `req()` → platform `web/src/lib/http.ts` (also replaces the copy in `opencode/api.ts:62-71`) |
+| `web/src/lib/project.tsx` | Project store/switcher at the root | → `modules/work/project.tsx` |
+| importers of the two above | `opencode/OpenCodeModule.tsx:3-4`, `opencode/api.ts:1`, `activity/api.ts:1`, `activity/ActivityModule.tsx:9`, `unlock/Unlock.tsx:3` | Import only `modules/work/public.ts` (`useProject`, `ProjectSwitcher`, `api.list`, `Side`, `WorktreeView`) |
+| `opencode/OpenCodeModule.tsx:318-320` | `scrollIntoView` on every new message | Not copied: at 820 px it scrolls the whole page (seen in the live screenshot); Codex scrolls its own message pane |
+| `web/public/manifest.webmanifest` shortcuts | Pizarra, OpenCode, Work | + Codex (4 max) |
+
+No hub-module id changes: `actividad`/`unlock` stay web folders of hub module `work`; `sistema`/
+`servicios` map to hub module `system`.
+
+#### 8.3.2 Target web structure
+
+```
+web/src/
+  lib/http.ts              req(method, path, body) — X-Hub-Action on every non-GET, {error,code} → HubError
+  lib/sse.ts               useEventStream(url, onEvent) — EventSource + resync + polling fallback
+  shell/{Home,Layout,Page}.tsx, shell/sections.ts   SECTIONS + useSection() (last section in localStorage)
+  modules/registry.tsx     ModuleDef[] (section, serverModule, chips, pinned) + useModules()
+  modules/work/            api.ts, project.tsx, public.ts, WorkStatus, UnlockChip/ActivityIndicator chips
+  modules/codex/           CodexModule.tsx, api.ts, types.ts, useCodexLive.ts,
+                           ThreadList.tsx, ThreadPane.tsx, ApprovalCard.tsx, Messages.tsx,
+                           Composer.tsx, DiffView.tsx, QuotaCard.tsx, NewThreadSheet.tsx, CodexChip.tsx
+```
+
+| Section | Modules (nav order) | Chips (scope) |
+|---|---|---|
+| Trabajo | Work, OpenCode, Actividad | `UnlockChip`, `ActivityIndicator` (section) |
+| Personal | Codex (+ placeholders, D11) | `CodexChip` (D12) |
+| Sistema | Sistema, Servicios (+ Pizarra, D10) | — |
+
+Routes unchanged (`#/<module>?…`). New deep link `#/codex?thread=<uuid>` (Shima, homelab-hub,
+Discord alert). No `#/s/<section>` route: Home already groups; the rail switcher keeps the last
+section in `localStorage` (`hw.section`). A module page always selects its own section.
+
+#### 8.3.3 Codex web module (section Personal, tablet-first)
+
+Main use: approve/decline from the couch. Every screen answers "what is waiting for me".
+
+| Screen | Content | API |
+|---|---|---|
+| List (`#/codex`) | Header: connection badge + "Nuevo hilo". Pending-approval banner (oldest first, "Revisar" → thread). Quota card (weekly %, reset, alert levels). Filters: Activos / Recientes / Del hub, project alias chips. Rows: name, alias, status (trabajando / espera aprobación / libre / no cargado), pending count, updated, model. | `status`, `usage`→`quota` (§8.3.5), `threads?limit=25&cursor=`, `approvals` |
+| Thread (`#/codex?thread=`) | Header (name, alias, model·effort, sandbox) + Mensajes/Diff segment + "Abrir en PC" + ⋯ (Renombrar, Archivar). **Approval card pinned on top** while pending. Messages chronological. Turn bar (trabajando N s / espera aprobación) + Interrumpir. Composer. | `threads/{id}`, `messages?n=30`, `diff`, `prompt`, `interrupt`, `name`, `archive`, `focus` |
+| Approval card | Command: command (mono), cwd, reason, thread. File change: cwd, reason, files with kind and +/- and an expandable proposed patch (secrets redacted). Permissions: requested profile in plain words. Elicitation / user input: "Responde en la app" + Rechazar only. Buttons from `available_decisions`: **Aprobar** (big, primary), **Para la sesión** (confirm sheet, D14), **Rechazar**. | `approvals/{rid}/reply {decision}` with `X-Hub-Action` (human action) |
+| New thread (sheet) | Project alias (segmented, from config), prompt, optional name (default = first line), presets (D20), sandbox (escribir en el proyecto / solo lectura). "Crear hilo" = `wait:false`, then opens the thread. | `POST threads {project, prompt, name?, model?, effort?, sandbox?}` |
+| Diff | Files +/-; redacted files show the lock note; source `live`/`history` labelled ("turno en curso" / "último turno"). | `diff?max=` |
+
+Layout: **820 portrait = list → thread navigation** (back button, full-width pane); **≥ 1100 px =
+split** (list 400 px + pane). The OpenCode stacked layout (list above pane) is not reused (D13).
+
+Message rendering: the API is newest-first; the web reverses it and renders oldest → newest with
+"Cargar anteriores" on top (D13). Items: user / agent (pre-wrap, code spans) / reasoning (one-line
+summary, expandable) / command (mono, exit code, duration, collapsible output) / file_change
+(files + totals) / mcp_tool·tool (chips) / plan / turn separators ("— turno completado · 2 min —").
+The pane auto-sticks to the bottom only when the user is already at the bottom (own scroll box,
+never `scrollIntoView` on the page).
+
+**Data flow** (`useCodexLive`, one per tab):
+
+| Concern | Rule |
+|---|---|
+| Live channel | One `EventSource('/api/codex/events')` for the whole module (list + pane need it). `hello` → re-fetch snapshot (status, approvals, list; open thread). Events: `approval_requested/resolved` → approvals + row; `turn_started/completed`, `status`, `name` → row (+ messages of the open thread on `turn_completed`); `agent_delta` → streaming bubble of the open thread; `diff` → Diff badge; `connection` → status; `rate_limits` → quota. |
+| Missed events | The server has no `Last-Event-ID` replay and drops lagging clients (broadcast 1024): every (re)connect resyncs from the REST snapshot; `seq` gaps also trigger a resync. |
+| Fallback | SSE error or no `hello` within 5 s → polling 3 s while something runs/waits, 15 s idle (OpenCode pattern), retry SSE with backoff 2→60 s. Hidden tab: close the stream; on `visibilitychange` visible → reopen + resync (Android suspends background tabs). |
+| Optimistic | Approval buttons → card "Enviando…" (disabled); 200 → removed; 404 → "ya se respondió en la app" and removed; other error → card back + toast. Prompt → user bubble "enviando" until `turn_started`; composer sends `steer:true` whenever a turn is active (no 409 path in the UI). |
+| Errors (`{error,code}`; texts stay in the backend) | `not_configured` → module hidden (`/api/modules`), direct link shows the config hint. `pc_offline` → "PC apagada" card + Reintentar (`POST connect`, human). `connecting` → spinner card. `bridge_down` → card with `last_error` + Reintentar. 409 `turn_active`/`no_active_turn`, 504 timeout, 502 `codex_error` → toast with the backend text. Cached lists stay visible (greyed, "sin conexión") while not connected. |
+
+**acceptForSession (D14):** offered to the human UI only (the agent can't): second button, always
+behind a confirm sheet that says what it covers (the same command / writes in this folder / the
+permission profile) for the rest of the thread; shown only when the request offers it
+(`available_decisions`, or the kind's defaults for file_change / permissions).
+
+**Backend additions the web needs (small, codex module only):**
+
+| Addition | Why |
+|---|---|
+| `GET /api/codex/config` → `{projects:[alias], defaults:{model, effort, sandbox}, sandboxes, presets[]}` (aliases only; paths shown as the alias' subtitle) | New-thread sheet; alias of a row. |
+| `project` (alias whose path is a prefix of `cwd`, else `null`) in thread rows, `threads/{id}`, `overview` | Rows, island, Discord text without paths. |
+| `Pending.files` → `[{path, kind, additions, deletions}]` + `GET /api/codex/approvals/{rid}` with the proposed per-file patch (redacted like `diff`) | "Full detail" file approvals; `item/started` already carries `changes[].diff`. |
+| `[codex] presets = [{id, label, model, effort}]` (optional, private config) | Presets without model names in the public repo. |
+
+#### 8.3.4 Island / overview
+
+Findings (read-only, this design):
+
+- homelab-hub (`:8790`) has **no codex source** and does not read the retired bridge's files; the
+  only codex item it shows is the `enishi-codex-forward` unit in Servicios.
+- Its Hermes-waiting source reads `ISLAND_PROFILES` (default `default,reviewer,coder`, no override in
+  the unit): the personal profile's island files are ignored today.
+- Shima's plugin parses `/api/island` v1 with `#[serde(other)]` for unknown agents, but renders any
+  non-OpenCode agent in the **Hermes** section with a generic title and "Hermes espera" text. An
+  `agent:"codex"` row emitted before the plugin knows it would be mislabelled.
+- Island schema v1: `agent` enum `hermes|opencode`, agent key `^(hermes|oc):`, alert key
+  `^(hermes|oc|svc|unit|oom|mem|gpu):`; both repos keep a copy compared by SHA.
+
+Proposal (minimal):
+
+| Piece | Change |
+|---|---|
+| hub `GET /api/codex/overview` | + `project` alias per thread, + `quota:{used_pct, window_mins, resets_at, level}` (numbers/enums), + `scope:"personal"`. Still never names, prompts, commands, paths. |
+| `/api/overview` aggregator (§6) | Deferred (D16): homelab-hub already isolates sources (own cache, cadence, deadline per source); a second endpoint buys nothing yet. |
+| Shima plugin (first) | `AgentKind::Codex`, own "Codex" section, title `Codex · <alias>`, waiting text from `wait_kind` (aprobación de comando / archivos / permiso), summary count, quota alert. Schema copy updated. |
+| homelab-hub (second) | `SourceCache("codex", 5 s, tolerate 2)` → `/api/codex/overview`, whitelisting parser; agents `agent:"codex"`, key `cx:<thread>`, `state` running / waiting, `wait_kind` from the approval kind, `open.web = <hub web>#/codex?thread=<id>`; alert `agent_waiting` (`detail.agent:"codex"`) and `quota_high` (key `cx:quota`, warn ≥ 75, crit ≥ 90/agotado); `agents_summary.codex {running, waiting, state}`; `sources.codex`. Schema v1 additive (enum + key patterns + optional `codex`). |
+| homelab-hub env | `ISLAND_PROFILES` += the personal profile (D18) so its Hermes waits appear. |
+
+Order: Shima plugin accepts `codex` → homelab-hub emits it (D17). `codex://threads/<id>` as a
+desktop link stays out (Shima's link allowlist is exact `hermes://`); the web link is enough.
+
+#### 8.3.5 Quota alert (replaces the personal profile's cron)
+
+Today: an hourly no-agent cron of the personal profile runs a script that reads the meter through
+the **retired** bridge (`codexctl`), alerts once per level per weekly window (75 %, 90 %,
+"agotado" = `rateLimitReachedType` or `ordinaryUsageAllowed:false`, state keyed by `resetsAt`) and
+delivers to the profile's Discord home channel. Since the bridge retirement the meter call fails, the
+script exits 0 silently, and the cron reports `ok` every hour while its state file has not been
+updated for days — the "fail silently" failure mode the new design forbids.
+
+Hub-native design:
+
+| Aspect | Rule |
+|---|---|
+| Data | Rate limits the hub already holds: `account/rateLimits/updated` notifications + `account/rateLimits/read` at connect; plus a 10 min refresh tick while connected. Every window present (`primary`, `secondary`) is evaluated; live today: `primary` = 10080 min (weekly), `secondary` null. |
+| Levels | `ok` < 75 ≤ `warn` < 90 ≤ `high` < `exhausted` (100 % or reached/ordinary flags). Configurable `[codex.alerts] levels = [75, 90]`. |
+| Hysteresis | Key = `limitId:window:resetsAt`. Send only when the level rises above the highest already sent for that key; never repeat the same or a lower level in the same window. A level re-arms only after `used_pct < level − 10` (credit top-ups) or a new `resetsAt`. After an `exhausted` alert, the renewal sends one "cupo renovado". State `<state>/codex-quota.json` (0600) survives restarts. |
+| Fail loudly | PC off = normal (silence; web shows "último dato de hace N"). Connected but the meter unreadable for > 2 h, or data > 24 h old while the PC is online → one "no puedo leer el cupo de Codex desde hace N" per outage, cleared by the next good read. |
+| Delivery (D19) | `[codex.alerts] notify = ["<abs path>/hermes", "send", "--to", "discord", "-q"]` + `notify_env = { HERMES_HOME = "<personal profile dir>" }` (argv, no shell; message on stdin; 30 s timeout; exit ≠ 0 → retried at the next tick, `last_error` shown in the web). Island/Shima alert `quota_high` in parallel. Web push is out (no service worker by decision). |
+| Text (Spanish, backend-final) | "⚠️ Codex al 76 % del cupo semanal. Se renueva el vie 8 ene, 10:05." / "🚨 … 91 % …" / "🚨 Cupo semanal de Codex agotado. Se renueva …" + optional per-level `hint` strings from config (model advice stays in the private config). |
+| API + web | `GET /api/codex/quota` → `{windows:[{id, label, used_pct, window_mins, resets_at, level}], level, sent:[{key, level, at}], last_notify:{at, ok, error}, stale, fetched_at}`; `POST /api/codex/quota/test` (human) sends a test message. Web: quota card (meter coloured by level, reset countdown, "último aviso: 75 % → Discord hace 2 h"), Codex tile badge "cupo 76 %" from `warn`. |
+| Retirement | The cron is paused (not deleted) by Raul once the hub sent one real test alert; deleted in F5 with the rest of the bridge. |
+
+#### 8.3.6 Context management page (later item of §8.3)
+
+A read-only "Perfiles" page in Sistema over `GET /api/profiles` + `/api/modules` (profile × modules
+matrix, effective piece modes, `rev`, `source`, `load_error`) needs no backend and fits as the last,
+optional Phase 4 step (D21, ~0.5 day). Editing (PUT with `If-Match`, confirm sheet, backups) and the
+"restart required" indicator (the plugin writes `<hermes root>/cache/hub-work/<profile>.loaded.json`,
+a plugin change + gateway restart) stay in Phase 5 (~2 days).
+
+#### 8.3.7 Step plan
+
+Each step = one signed commit, `nice -n 19 npm run build` (+ Rust gate when Rust changes),
+screenshots at 820×1180, 1848×1180, 1600×1000 (stubbed `/api/codex/*` via `page.route`, files
+`*-STUB-*`; one real read-only pass against a dev instance), GET-only against the live hub.
+
+| Step | Change | Verify | Size |
+|---|---|---|---|
+| **4.1** Work code into its module | `api.ts`, `lib/project.tsx` → `modules/work/`, `public.ts`, `lib/http.ts`; imports rewired | `tsc` + build; screenshots pixel-identical to before at 3 sizes | S (~10 files, ±150) |
+| **4.2** Sections in the registry + Home | `section`/`serverModule`/`pinned`, `useModules()`, Home groups, tile statuses moved, placeholders (D11) | Home at 3 sizes; `/api/modules` with `configured:false` stub hides a tile; API down → all tiles | M (~250) |
+| **4.3** Section nav + chips | Switcher (D9), pinned (D10), chips by scope, bottom bar sheet | Every module at 3 sizes; Trabajo chips absent on Personal pages (DOM assert in the screenshot script) | M (~250) |
+| **4.4** Codex backend additions | `/api/codex/config`, `project` alias, rich `Pending.files` + `approvals/{rid}`, presets; route table +2 | Rust tests (fake app-server), gate, route table; read-only smoke on a dev instance | M (Rust ~300 + tests) |
+| **4.5** Codex module, read-only | List, thread pane, messages, diff, status/quota card, SSE + fallback | Stub states (connected, pc_offline, bridge_down, not_configured, approval of each kind); SSE through `tailscale serve` on a temporary port | L (~900) |
+| **4.6** Codex actions | Approve/decline/for-session, prompt/steer/interrupt, new-thread sheet, rename/archive/focus | Fake app-server dev instance for every action; then ONE real smoke with Raul's OK (creates and archives a probe thread, one real approval from the tablet) | M–L (~600) |
+| **4.7** Quota alert | Evaluator + state + notify argv + `/quota` (+ test route) + web card/badge | Unit tests for levels/hysteresis/staleness; `quota/test` to Discord with Raul's OK; then Raul pauses the cron | M (Rust ~350 + web ~100) |
+| **4.8** Island | Overview fields; Shima plugin `Codex`; homelab-hub source + schema; `ISLAND_PROFILES` | Each repo's CI; recorded fixture with a real pending approval; Shima view e2e | M (3 repos) |
+| **4.9** (optional) Perfiles read-only | Sistema page over `/api/profiles` + `/api/modules` | Screenshots; no writes | S (~200) |
+
+#### 8.3.8 Where the two capability gaps plug in (after Phase 4)
+
+| Gap | Plug-in point |
+|---|---|
+| Per-turn sandbox network access | `TurnOpts` + `NewReq`/`PromptReq` `network: bool` → `sandbox_policy(…, networkAccess)`; new-thread sheet toggle "Permitir red"; `cx_new`/`cx_prompt` param (personal profile only). |
+| Raw RPC / MCP reload | Human-only `POST /api/codex/admin/mcp-reload` (`config/mcpServer/reload`, `X-Hub-Action`) in the Codex ⋯ menu; no generic raw-RPC route for agents. |
+
+#### 8.3.9 Risks and rollbacks
+
+| Risk | Mitigation | Rollback |
+|---|---|---|
+| Step 4.1 moves break an import / change the look | `tsc`, pixel-identical screenshots | Restore `~/.local/share/hub-work/web.bak-<ts>` |
+| Work chips leak into Personal pages | Chips declared per module with scope; screenshot-script DOM assert | Web backup |
+| SSE buffered or cut by `tailscale serve` / Android background | Verified in 4.5 on the tablet; polling fallback always on | Fallback is the design, not a patch |
+| Approval answered twice (app + tablet) | First answer wins; 404 handled as "ya respondida" | — |
+| acceptForSession misunderstood | Confirm sheet with the exact scope; only when offered | Config flag to hide it |
+| Quota alert spam or silence | Hysteresis + persisted state + loud staleness; cron paused, not deleted, until verified | `[codex.alerts] enabled = false`; resume the cron |
+| Island mislabels codex rows | Shima plugin ships `Codex` first | homelab-hub flag to drop the codex source |
+
+#### 8.3.10 Later (unchanged from the 3a plan)
+
+v2 rule modes in the registry; opportunistic C6 (pizarra on the config snapshot), C11 (label into
+`active.json`), C4 (statics into module structs).
 
 ### 8.4 Risks and rollbacks
 
@@ -781,7 +970,9 @@ gateway/dashboard restart). Implementation notes:
 
 ---
 
-## 9. Decisions (closed — Raul, 2026-12-30: all recommendations accepted)
+## 9. Decisions
+
+### 9.1 Phase 3 (closed — Raul, 2026-12-30: all recommendations accepted)
 
 | # | Decision | Options | Decided |
 |---|---|---|---|
@@ -793,3 +984,25 @@ gateway/dashboard restart). Implementation notes:
 | D6 | `codex.live` content | (a) ids + kind + age, (b) + thread name ≤ 40 chars | **(b)**: names make the line actionable; file is 0600 and only in the personal profile's file. |
 | D7 | Rust module contract | (a) trait + `const ModuleInfo`, (b) descriptor struct of fn pointers | **(a)**: per-module state without type maps; catalog stays static for `hw`. |
 | D8 | Legacy settings `island_only` / `island` | (a) keep forever as narrowing vetoes, (b) remove after 3b | **(a)**: zero cost, useful as local kill switches. |
+
+### 9.2 Phase 4 (open)
+
+Mockups for the visual ones are rendered outside the repo (tablet 820×1180, landscape 1848×1180,
+desktop 1600×1000); the switcher options are one contact sheet labelled A/B/C.
+
+| # | Decision | Options | Recommendation |
+|---|---|---|---|
+| D9 | How to change section | (a) switcher at the top of the rail (3 stacked section buttons, amber dot = pending elsewhere); (b) segmented tabs above the content; (c) no switcher, change via Home | **(a)**: one thumb tap on the left edge, always visible, no fight with the top-right chips; (c) hides pending work of other sections. |
+| D10 | Where Pizarra lives | (a) Sistema; (b) Trabajo; (c) global: pinned at the bottom of every section's nav, Home tile in Sistema | **(c)**: it is agent-agnostic and used from every section; pinning costs one rail slot. |
+| D11 | Placeholder tiles Agentes / Media | (a) Personal, Home only, compact "Próximamente"; (b) delete; (c) keep as today | **(a)**: they belong to Personal and keep Codex from being a lone tile; no nav item until they exist. |
+| D12 | Codex chip outside Personal | (a) Personal pages + Home only; (b) global, shown only while an approval is pending (count, no names) | **(b)**: a pending approval blocks a running turn; the chip carries no content, so no personal data on work screens. |
+| D13 | Thread layout and message order | (a) 820: list → thread navigation, ≥ 1100 px split; messages chronological, composer at the bottom; (b) OpenCode-style stacked list + pane; (c) newest-first feed | **(a)**: the approval card and composer stay in reach; stacked panes push the pane below the fold at 820. |
+| D14 | `acceptForSession` in the web | (a) offer it behind a confirm sheet, only when the request offers it; (b) never | **(a)**: Raul may decide it, the agent never can (`cx_reply` keeps refusing it). |
+| D15 | Live transport | (a) SSE + resync + polling fallback; (b) polling only (OpenCode pattern) | **(a)**: the hub already serves SSE locally (no WSL tunnel problem); approvals and deltas show in < 1 s. |
+| D16 | Overview for the island | (a) per-module endpoints (homelab-hub adds a codex source); (b) build `GET /api/overview` now | **(a)**: homelab-hub already isolates sources; revisit (b) when a third consumer appears. |
+| D17 | Island rollout order | (a) Shima plugin learns `codex` first, then homelab-hub emits; (b) emit now (lands as "Agente" in the Hermes section) | **(a)**: (b) shows codex approvals as "Hermes espera". |
+| D18 | Personal profile's Hermes waits on the island | (a) add it to `ISLAND_PROFILES`; (b) keep work profiles only | **(a)**: the island is on Raul's own PC and carries no content. |
+| D19 | Quota alert delivery | (a) hub `notify` argv (`hermes send` with the personal profile) + island alert; (b) keep a thin cron that polls the hub; (c) island only | **(a)**: one owner evaluates and delivers; failures visible in the web; (b) duplicates state; (c) misses Discord when the PC is off. |
+| D20 | New-thread model/effort choice | (a) presets from private config; (b) free model/effort fields; (c) config defaults only | **(a)**: big touch targets, no model names in the public repo; "Avanzado" free fields can come later. |
+| D21 | Context management page | (a) read-only page as optional step 4.9, editing + restart indicator in Phase 5; (b) all in Phase 4; (c) all later | **(a)**: ~0.5 day, zero backend; editing needs the plugin `loaded.json` change and a gateway restart. |
+| D22 | Threads listed | (a) every thread of the shared app-server (filter "Del hub"); (b) only hub-started threads | **(a)**: the app and the hub share one server; Raul approves whatever is waiting, wherever it started. |

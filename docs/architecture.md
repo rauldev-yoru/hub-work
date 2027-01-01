@@ -761,7 +761,8 @@ gateway/dashboard restart). Implementation notes:
 
 ### 8.3 Phase 4 — design (web sections, Codex web module, island, quota alert)
 
-Status: **design, not implemented.** Decisions D9–D22 (§9.2) are closed (all recommendations). Scope order (Raul): web
+Status: steps **4.1–4.4 implemented** (branch `feat/phase-4-web`, notes and deviations in §8.3.11);
+4.5+ still design. Decisions D9–D22 (§9.2) are closed (all recommendations). Scope order (Raul): web
 first; the two capability gaps (per-turn sandbox network access, raw RPC / MCP reload) come after
 and only their plug-in points are noted here (§8.3.8). Line references: commit `7008388`.
 
@@ -955,6 +956,50 @@ screenshots at 820×1180, 1848×1180, 1600×1000 (stubbed `/api/codex/*` via `pa
 
 v2 rule modes in the registry; opportunistic C6 (pizarra on the config snapshot), C11 (label into
 `active.json`), C4 (statics into module structs).
+
+#### 8.3.11 Implementation notes (4.1–4.4)
+
+Web (`web/src/`):
+
+- `lib/http.ts` `req()` throws `HubError {message, status, code}` (message = backend text
+  verbatim, as before). `modules/work/public.ts` exports the whole `api` object plus the unlock
+  types, not only `api.list`: `unlock/Unlock.tsx` needs `unlockStatus`/`unlock`. `project.tsx` now
+  lands in the main chunk (Unlock, in the shell, imports `public.ts`).
+- Registry fields beyond §7: `compact` (D11 one-row placeholder), `summary` (the section's
+  "· …" text on Home; first module that declares one: Actividad for Trabajo, Servicios for
+  Sistema) and `attention` (renders `AttentionDot` on its section's switcher button; no module
+  declares one yet — Codex will in 4.5). `ChipDef.hideOn` keeps the old "no activity chip on
+  Actividad" rule.
+- `useModules()`: `GET /api/modules` at most once a minute, last answer cached in
+  `localStorage hw.modules`; fetch error or an id the hub doesn't list = visible (fail-open).
+- Nav semantics: a module page selects its section and stores it in `hw.section`; a pinned page
+  (Pizarra) keeps the stored section, so opening it from Trabajo doesn't flip the rail to
+  Sistema; Home shows no section until one is tapped (mockup 01); tapping a section changes the
+  rail only (no navigation) until the route changes. Section chips show on that section's pages
+  and on Home.
+- Codex before 4.5: big "Próximamente" tile (no route, `#/codex` says "llega pronto"); the
+  manifest Codex shortcut and the Codex chip land with the module (4.5), the `global` chip slot
+  exists now.
+
+Codex backend (4.4):
+
+- `[[codex.presets]]` (`id` `[A-Za-z0-9_-]` ≤ 40, unique; `label` 1–40 chars; `model?`,
+  `effort?` with the `[codex]` charsets; ≤ 12). Absent = `[]`. `CodexCfg` keeps
+  `deny_unknown_fields`: swap `hub-server` AND `hw` before adding the section to a live config.
+- `GET /api/codex/config` → `{configured, projects:[{alias, path}], defaults:{model, effort,
+  sandbox}, sandboxes, presets}` (no connection needed; not configured = the usual 200
+  `{configured:false}`).
+- `project` (alias whose path equals or contains `cwd`, case-insensitive, `/` = `\`, longest
+  path wins; `null` otherwise) on `threads` rows, `threads/{id}` `.thread` and `overview`
+  `.threads[]` (never the path there).
+- Deviation (backward compatibility): `Pending.files` stays the F2/3b list of paths; the rich
+  form is a NEW field `file_changes: [{path, kind, additions, deletions, redacted}]` (lists,
+  events and the injected context never carry patches). `GET /api/codex/approvals/{rid}?max=`
+  → `{state, approval, files:[{path, kind, additions, deletions, redacted, patch}]}`: secret
+  files get the lock note, patches clipped like `diff` (`max` 500–200 000, default 20 000; 64 KiB
+  kept per file in memory, +/- counted before clipping). A change body without a `@@` hunk
+  counts as all added (`add`) / all deleted (`delete`) lines — the wire shape of `add` diffs is
+  UNVERIFIED against a real approval.
 
 ### 8.4 Risks and rollbacks
 

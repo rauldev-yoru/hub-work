@@ -2,6 +2,8 @@ import { lazy, useEffect, useState, type ComponentType, type LazyExoticComponent
 import { Activity, Bot, Code2, FolderGit2, Gauge, Library, ListChecks, PenLine, SquareTerminal, type LucideIcon } from "lucide-react";
 import type { SectionId } from "../shell/sections";
 import { ActivityIndicator, ActivityStatus, ActivitySummary } from "./activity/ActivityIndicator";
+import { CodexAttention, CodexChip, CodexStatus, CodexSummary } from "./codex/CodexChip";
+import { codexChipActive } from "./codex/overview";
 import { ServicesStatus, ServicesSummary, SystemStatus } from "./system/tileStatus";
 import { UnlockChip } from "./unlock/Unlock";
 import { WorkStatus } from "./work/WorkStatus";
@@ -16,6 +18,17 @@ export interface ChipDef {
   scope: "section" | "global";
   /** module ids whose page hides the chip (e.g. the activity chip on Actividad) */
   hideOn?: string[];
+  /**
+   * Chips that render only sometimes (Codex: while an approval waits) declare an
+   * external store; the shell drops the chip bar when none of its chips is active,
+   * so pages without chips keep their layout.
+   */
+  active?: ChipActive;
+}
+
+export interface ChipActive {
+  subscribe: (onChange: () => void) => () => void;
+  get: () => boolean;
 }
 
 /**
@@ -89,8 +102,21 @@ export const MODULES: ModuleDef[] = [
     summary: ActivitySummary,
   },
   // ── Personal ──
-  // codex: tile only until its web module lands (phase 4.5)
-  { id: "codex", section: "personal", title: "Codex", subtitle: "Hilos de la app Codex en la PC, aprobaciones y cupo", icon: SquareTerminal, hue: "#f59e0b", serverModule: "codex" },
+  {
+    id: "codex",
+    section: "personal",
+    title: "Codex",
+    subtitle: "Hilos de la app Codex en la PC, aprobaciones y cupo",
+    icon: SquareTerminal,
+    hue: "#f59e0b",
+    // page: phase 4.5 (next commit)
+    status: CodexStatus,
+    serverModule: "codex",
+    summary: CodexSummary,
+    attention: CodexAttention,
+    // D12: global, only while an approval is pending (count, no names)
+    chips: [{ id: "approvals", component: CodexChip, scope: "global", hideOn: ["codex"], active: codexChipActive }],
+  },
   { id: "agentes", section: "personal", title: "Agentes", subtitle: "Pendientes y tareas de Yoru", icon: Bot, hue: "#f472b6", compact: true },
   { id: "media", section: "personal", title: "Media", subtitle: "Biblioteca y descargas", icon: Library, hue: "#fbbf24", compact: true },
   // ── Sistema ──

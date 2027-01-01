@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { House, LayoutGrid, type LucideIcon } from "lucide-react";
 import { cn } from "../lib/cn";
 import { Link, navigate } from "../lib/router";
-import { MODULES, useModules, type ModuleDef } from "../modules/registry";
+import { MODULES, useModules, type ChipActive, type ModuleDef } from "../modules/registry";
 import { Sheet } from "../ui/sheet";
 import { SECTIONS, useSection, type SectionDef, type SectionId } from "./sections";
 
@@ -42,13 +42,21 @@ export function Layout({ route, children }: { route: string; children: React.Rea
     (m.chips ?? [])
       .filter((c) => c.scope === "global" || current === "" || m.section === page?.section)
       .filter((c) => !c.hideOn?.includes(current))
-      .map((c) => ({ key: `${m.id}.${c.id}`, C: c.component })),
+      .map((c) => ({ key: `${m.id}.${c.id}`, C: c.component, active: c.active })),
   );
+  const anyChip = useChipsActive(chips);
   const [sheet, setSheet] = useState(false);
   const scrolled = useScrolled();
-  const bar = !fullscreen && chips.length > 0;
+  const bar = !fullscreen && anyChip;
   return (
-    <div className="min-h-dvh md:pl-24">
+    // --chrome-top / --chrome-bottom: space the shell takes above / below the page
+    // content, for modules that fill the viewport with their own scroll panes (Codex)
+    <div
+      className={cn(
+        "min-h-dvh md:pl-24 [--chrome-bottom:calc(6.5rem+env(safe-area-inset-bottom))] md:[--chrome-bottom:3rem]",
+        bar ? "[--chrome-top:4rem] md:[--chrome-top:4.25rem]" : "[--chrome-top:1.5rem] md:[--chrome-top:2.5rem]",
+      )}
+    >
       {/* Chips live in a sticky top bar that RESERVES its height: content scrolls beneath a
           solid blurred band and is never covered by floating pills (transparent at the top). */}
       {bar && (
@@ -93,7 +101,7 @@ export function Layout({ route, children }: { route: string; children: React.Rea
         {children}
       </main>
 
-      <nav className="fixed inset-x-0 bottom-0 z-40 flex border-t border-line bg-surface/90 px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] backdrop-blur md:hidden" aria-label="Navegación">
+      <nav data-bottombar className="fixed inset-x-0 bottom-0 z-40 flex border-t border-line bg-surface/90 px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] backdrop-blur md:hidden" aria-label="Navegación">
         {[...items, ...pinned].map((it) => (
           <NavItem key={it.id} it={it} on={current === it.id} bar />
         ))}
@@ -108,6 +116,24 @@ export function Layout({ route, children }: { route: string; children: React.Rea
       <SectionsSheet open={sheet} onClose={() => setSheet(false)} visible={visible} current={current} />
     </div>
   );
+}
+
+/**
+ * true when at least one chip renders: chips without an `active` store always do;
+ * the others (Codex, only while an approval waits) report it through their store.
+ */
+function useChipsActive(chips: { key: string; active?: ChipActive }[]) {
+  const live = chips.filter((c) => c.active);
+  const sig = live.map((c) => c.key).join(",");
+  const subscribe = useCallback(
+    (cb: () => void) => {
+      const offs = live.map((c) => c.active!.subscribe(cb));
+      return () => offs.forEach((off) => off());
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sig],
+  );
+  return useSyncExternalStore(subscribe, () => chips.some((c) => !c.active || c.active.get()));
 }
 
 /** D9 option A: three stacked section buttons at the top of the rail. */

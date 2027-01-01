@@ -148,7 +148,8 @@ export function UnlockBar() {
       {s.data.offline ? (
         <Badge tone="warn" dot>offline</Badge>
       ) : (
-        <div className="grid min-w-0 flex-1 gap-1">
+        // phones: the state lines get their own row below title + button (badges never covered)
+        <div className="grid min-w-0 flex-1 gap-1 max-sm:order-last max-sm:basis-full">
           <StateLine name="GPG" s={s.data.gpg} at={s.at} now={now} />
           <StateLine name="SSH GitHub" ssh s={s.data.ssh} at={s.at} now={now} />
         </div>

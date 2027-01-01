@@ -194,7 +194,7 @@ export default function OpenCodeModule() {
       {status && !status.up && <ErrorBox>{status.error ?? "OpenCode no responde"}</ErrorBox>}
       {perms.length > 0 && <Permissions perms={perms} sessions={sessions} busy={busy} onReply={(p, d) => run(d === "reject" ? "Rechazado" : "Permitido", () => oc.reply(target, p.id, p.session, d))} />}
       {status?.up && status.target.dir && (
-        <div className="grid gap-5 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
           <SessionList sessions={sessions} sel={sel} onSel={setSel} busy={busy} onNew={(p) => run("Sesión creada", async () => setSel((await oc.create(target, p)).session.id))} />
           {current ? <SessionPane key={current.id + tkey} t={target} s={current} hot={hot} onAction={run} busy={busy} side={status.target.side} /> : <Empty>Sin sesiones en este worktree. Crea una con un brief.</Empty>}
         </div>
@@ -268,7 +268,7 @@ function SessionList({ sessions, sel, onSel, busy, onNew }: { sessions: OcSessio
           </Button>
         </div>
       )}
-      <div className="grid max-h-[60vh] gap-1.5 overflow-y-auto">
+      <div className="grid max-h-[60vh] grid-cols-1 gap-1.5 overflow-y-auto">
         {sessions.map((s) => (
           <button
             key={s.id}
@@ -329,7 +329,8 @@ function SessionPane({ t, s, hot, onAction, busy, side }: { t: Sel; s: OcSession
   return (
     <Card className="flex min-w-0 flex-col p-4">
       <div className="mb-3 flex flex-wrap items-center gap-2">
-        <h2 className="min-w-0 flex-1 truncate font-semibold">{s.title}</h2>
+        {/* phones: the title gets its own row, the buttons wrap below */}
+        <h2 className="min-w-0 flex-1 truncate font-semibold max-sm:basis-full">{s.title}</h2>
         <Button onClick={() => (diff ? setDiff(null) : showDiff("session"))}>
           <FileDiff /> {diff ? "Mensajes" : "Diff"}
         </Button>
@@ -347,8 +348,8 @@ function SessionPane({ t, s, hot, onAction, busy, side }: { t: Sel; s: OcSession
         </Button>
       </div>
       {diff ? (
-        <div className="grid gap-3">
-          <div className="flex gap-2">
+        <div className="grid grid-cols-1 gap-3">
+          <div className="flex flex-wrap gap-2">
             <Button variant={scope === "session" ? "primary" : "default"} onClick={() => showDiff("session")}>
               Cambios de la sesión
             </Button>
@@ -377,7 +378,7 @@ function SessionPane({ t, s, hot, onAction, busy, side }: { t: Sel; s: OcSession
           ))}
         </div>
       ) : (
-        <div className="grid max-h-[55vh] gap-2 overflow-y-auto pr-1">
+        <div className="grid max-h-[55vh] grid-cols-1 gap-2 overflow-y-auto pr-1">
           {msgs.map((m) =>
             m.role === "idle" ? (
               <div key={m.id} className="text-center text-xs text-muted">

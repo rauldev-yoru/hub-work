@@ -20,12 +20,13 @@ const short = (s: string | null | undefined) => (s ? s.slice(0, 10) : "?");
 export function BaseBar({ sides, onOpen }: { sides: BaseSide[] | null; onOpen: (s: BaseSide) => void }) {
   if (!sides) return null;
   return (
-    <div className="mb-5 grid gap-3 sm:grid-cols-2">
+    // grid-cols-1 = minmax(0,1fr): the truncated line never widens the card; phones put the button below
+    <div className="mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
       {sides.map((s) => {
         const I = s.side === "wsl" ? Laptop : Server;
         const last = s.last;
         return (
-          <div key={s.side} className="flex min-h-16 items-center gap-3 rounded-2xl border border-line bg-surface px-4 py-3">
+          <div key={s.side} className="flex min-h-16 items-center gap-3 rounded-2xl border border-line bg-surface px-4 py-3 max-sm:flex-wrap">
             <I className="size-5 shrink-0 text-muted" />
             <div className="min-w-0 flex-1 text-sm">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -42,7 +43,7 @@ export function BaseBar({ sides, onOpen }: { sides: BaseSide[] | null; onOpen: (
                 {s.current && s.current !== "main" ? ` · checkout en ${s.current}` : ""}
               </div>
             </div>
-            <Button onClick={() => onOpen(s)} disabled={s.offline} title="fetch + fast-forward de main en el checkout principal de este lado">
+            <Button className="max-sm:w-full" onClick={() => onOpen(s)} disabled={s.offline} title="fetch + fast-forward de main en el checkout principal de este lado">
               <RefreshCw /> Actualizar main
             </Button>
           </div>

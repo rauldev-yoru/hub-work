@@ -14,7 +14,7 @@ export function Sheet(props: {
   description?: React.ReactNode;
   children: React.ReactNode;
   footer?: React.ReactNode;
-  size?: "md" | "xl";
+  size?: "md" | "lg" | "xl";
 }) {
   const { open, onClose } = props;
   useEffect(() => {
@@ -35,7 +35,7 @@ export function Sheet(props: {
       <div
         className={cn(
           "anim-rise relative flex max-h-[92dvh] w-full flex-col rounded-t-3xl border border-line bg-surface shadow-2xl sm:rounded-3xl",
-          props.size === "xl" ? "sm:max-w-5xl" : "sm:max-w-lg",
+          props.size === "xl" ? "sm:max-w-5xl" : props.size === "lg" ? "sm:max-w-2xl" : "sm:max-w-lg",
         )}
       >
         <div className="mx-auto mt-2.5 h-1.5 w-12 rounded-full bg-line sm:hidden" />

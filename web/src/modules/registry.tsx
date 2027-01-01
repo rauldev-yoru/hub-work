@@ -109,7 +109,7 @@ export const MODULES: ModuleDef[] = [
     subtitle: "Hilos de la app Codex en la PC, aprobaciones y cupo",
     icon: SquareTerminal,
     hue: "#f59e0b",
-    // page: phase 4.5 (next commit)
+    component: lazy(() => import("./codex/CodexModule")),
     status: CodexStatus,
     serverModule: "codex",
     summary: CodexSummary,

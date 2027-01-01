@@ -1,7 +1,7 @@
 import { forwardRef, type ButtonHTMLAttributes } from "react";
 import { cn } from "../lib/cn";
 
-type Variant = "default" | "primary" | "ghost" | "destructive" | "outline";
+type Variant = "default" | "primary" | "ghost" | "destructive" | "outline" | "success";
 type Size = "md" | "lg" | "icon";
 
 const V: Record<Variant, string> = {
@@ -10,6 +10,7 @@ const V: Record<Variant, string> = {
   primary: "bg-accent text-white shadow-[0_0_0_1px_rgba(255,255,255,0.08)_inset,0_8px_24px_-8px_var(--color-accent)] hover:bg-accent-strong",
   ghost: "text-muted hover:text-ink hover:bg-surface-2",
   destructive: "bg-bad/12 text-bad border border-bad/35 hover:bg-bad/20",
+  success: "bg-ok text-bg font-semibold shadow-[0_8px_24px_-10px_var(--color-ok)] hover:bg-ok/90",
 };
 const S: Record<Size, string> = {
   md: "h-11 px-4 text-sm gap-2 rounded-xl",

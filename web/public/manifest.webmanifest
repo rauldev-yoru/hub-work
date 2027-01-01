@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Homelab",
   "short_name": "Homelab",
-  "description": "Hub del homelab: worktrees, OpenCode, pizarra, actividad y servicios.",
+  "description": "Hub del homelab: worktrees, OpenCode, Codex, pizarra, actividad y servicios.",
   "lang": "es",
   "start_url": "/",
   "scope": "/",
@@ -19,6 +19,7 @@
   "shortcuts": [
     { "name": "Pizarra", "url": "/#/pizarra", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] },
     { "name": "OpenCode", "url": "/#/opencode", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] },
-    { "name": "Work", "url": "/#/work", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] }
+    { "name": "Work", "url": "/#/work", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] },
+    { "name": "Codex", "url": "/#/codex", "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }] }
   ]
 }

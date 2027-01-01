@@ -1,4 +1,4 @@
-import type { Side } from "../../api";
+import type { Side } from "../work/public";
 
 export interface ActivityItem {
   key: string;

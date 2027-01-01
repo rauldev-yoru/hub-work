@@ -1,3 +1,5 @@
+import { req } from "../../lib/http";
+
 export type Side = "server" | "wsl";
 export type Health = "clean" | "dirty" | "missing" | "offline";
 
@@ -167,18 +169,6 @@ export interface Project {
 export interface ProjectFocus {
   project: string | null;
   active: { project: string; worktree_id: number; side: Side; branch: string | null; path: string } | null;
-}
-
-async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const r = await fetch(path, {
-    method,
-    // X-Hub-Action: marks a human action from this web (CSRF guard for sensitive endpoints)
-    headers: { ...(body ? { "content-type": "application/json" } : {}), ...(method !== "GET" ? { "x-hub-action": "1" } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const data = await r.json().catch(() => null);
-  if (!r.ok) throw new Error(data?.error ?? `HTTP ${r.status}`);
-  return data as T;
 }
 
 const P = (p: string) => `/api/projects/${encodeURIComponent(p)}`;

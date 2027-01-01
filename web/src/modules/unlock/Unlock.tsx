@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { KeyRound, Loader2, Lock, LockOpen, PenLine } from "lucide-react";
-import { api, type LockState, type UnlockResult, type UnlockStatus } from "../../api";
+import { api, type LockState, type UnlockResult, type UnlockStatus } from "../work/public";
 import { cn, errText } from "../../lib/cn";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";

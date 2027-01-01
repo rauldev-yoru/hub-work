@@ -6,7 +6,7 @@ import { ActivityRow, SliceMeter } from "./ActivityBits";
 import { useActivity } from "./useActivity";
 import { useState } from "react";
 import { Button } from "../../ui/button";
-import { ProjectSwitcher, useProject } from "../../lib/project";
+import { ProjectSwitcher, useProject } from "../work/public";
 import type { ActivitySnapshot } from "./api";
 
 export default function ActivityModule() {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Laptop, Loader2, Plus, RefreshCw, Server, Sparkles, Trash2 } from "lucide-react";
-import { api, type BaseSide, type Listing, type Side, type WorktreeView } from "../../api";
-import { ProjectSwitcher, useProject } from "../../lib/project";
+import { api, type BaseSide, type Listing, type Side, type WorktreeView } from "./api";
+import { ProjectSwitcher, useProject } from "./project";
 import { BaseBar, UpdateMainSheet } from "./BaseMain";
 import { UnlockBar } from "../unlock/Unlock";
 import { cn, errText } from "../../lib/cn";

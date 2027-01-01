@@ -3,7 +3,7 @@ import {
   Check, ChevronDown, ChevronRight, Code2, Download, ExternalLink, GitBranch, Loader2, Play, Plus, ScrollText,
   FileDiff, Laptop, Monitor, Pencil, RefreshCw, ShieldCheck, Sparkles, Square, Trash2,
 } from "lucide-react";
-import { api, type ChangeSet, type Label, type Report, type WorktreeView } from "../../api";
+import { api, type ChangeSet, type Label, type Report, type WorktreeView } from "./api";
 import { cn } from "../../lib/cn";
 import { Badge, type Tone } from "../../ui/badge";
 import { Button, LinkButton } from "../../ui/button";

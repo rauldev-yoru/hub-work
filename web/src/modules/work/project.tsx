@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { FolderGit2 } from "lucide-react";
-import { api, type Project } from "../api";
-import { cn } from "./cn";
+import { api, type Project } from "./api";
+import { cn } from "../../lib/cn";
 
 /**
  * Active project shared by every module, persisted in the hub

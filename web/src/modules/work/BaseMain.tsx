@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { GitBranch, KeyRound, Laptop, Loader2, RefreshCw, Server } from "lucide-react";
-import { api, type BaseSide, type BaseUpdate, type Side } from "../../api";
+import { api, type BaseSide, type BaseUpdate, type Side } from "./api";
 import { cn, errText } from "../../lib/cn";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";

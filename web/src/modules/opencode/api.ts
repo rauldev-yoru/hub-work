@@ -1,4 +1,5 @@
-import type { Side } from "../../api";
+import { req as http } from "../../lib/http";
+import type { Side } from "../work/public";
 
 /** Target of every call: a worktree (sel), else an explicit dir on a side, else the hub's active worktree. */
 export interface OcTarget {
@@ -59,16 +60,7 @@ const qs = (t: Sel, extra: Record<string, string | number> = {}) => {
   return s ? `?${s}` : "";
 };
 
-async function req<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const r = await fetch(`/api/opencode${path}`, {
-    method,
-    headers: { ...(body ? { "content-type": "application/json" } : {}), ...(method !== "GET" ? { "x-hub-action": "1" } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const data = await r.json().catch(() => null);
-  if (!r.ok) throw new Error(data?.error ?? `HTTP ${r.status}`);
-  return data as T;
-}
+const req = <T>(method: string, path: string, body?: unknown) => http<T>(method, `/api/opencode${path}`, body);
 
 const S = (id: string) => `/sessions/${encodeURIComponent(id)}`;
 export const oc = {

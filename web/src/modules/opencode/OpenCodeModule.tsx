@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bot, Check, CheckCheck, FileDiff, Monitor, Play, Plus, RefreshCw, Send, ShieldAlert, Square, X } from "lucide-react";
-import { api, type WorktreeView } from "../../api";
-import { useProject } from "../../lib/project";
+import { api, useProject, type WorktreeView } from "../work/public";
 import { cn, errText } from "../../lib/cn";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";

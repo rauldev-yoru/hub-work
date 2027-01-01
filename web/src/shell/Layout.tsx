@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { House, LayoutGrid, type LucideIcon } from "lucide-react";
 import { cn } from "../lib/cn";
 import { Link, navigate } from "../lib/router";
@@ -8,6 +8,18 @@ import { SECTIONS, useSection, type SectionDef, type SectionId } from "./section
 
 type Item = { id: string; title: string; icon: LucideIcon };
 const HOME: Item = { id: "", title: "Inicio", icon: House };
+
+/** true once the page is scrolled: the top bar turns solid only when content is beneath it. */
+function useScrolled() {
+  const [s, setS] = useState(() => window.scrollY > 4);
+  useEffect(() => {
+    const on = () => setS(window.scrollY > 4);
+    on();
+    window.addEventListener("scroll", on, { passive: true });
+    return () => window.removeEventListener("scroll", on);
+  }, []);
+  return s;
+}
 
 /**
  * Shell: side rail (≥ md: tablets landscape/PC — thumb-reachable on the left edge)
@@ -33,16 +45,28 @@ export function Layout({ route, children }: { route: string; children: React.Rea
       .map((c) => ({ key: `${m.id}.${c.id}`, C: c.component })),
   );
   const [sheet, setSheet] = useState(false);
+  const scrolled = useScrolled();
+  const bar = !fullscreen && chips.length > 0;
   return (
     <div className="min-h-dvh md:pl-24">
-      {!fullscreen && chips.length > 0 && (
-        <div className="fixed top-3 right-3 z-50 flex items-center gap-2" data-chips>
-          {chips.map(({ key, C }) => (
-            <span key={key} data-chip={key} className="contents">
-              <C />
-            </span>
-          ))}
-        </div>
+      {/* Chips live in a sticky top bar that RESERVES its height: content scrolls beneath a
+          solid blurred band and is never covered by floating pills (transparent at the top). */}
+      {bar && (
+        <header
+          data-topbar
+          className={cn(
+            "sticky top-0 z-30 flex min-h-14 items-center justify-end border-b px-3 py-1.5 transition-colors",
+            scrolled ? "border-line bg-bg/90 backdrop-blur" : "border-transparent",
+          )}
+        >
+          <div className="flex items-center gap-2" data-chips>
+            {chips.map(({ key, C }) => (
+              <span key={key} data-chip={key} className="contents">
+                <C />
+              </span>
+            ))}
+          </div>
+        </header>
       )}
       <nav className="fixed inset-y-0 left-0 z-40 hidden w-24 flex-col items-center gap-2 overflow-y-auto border-r border-line bg-surface/80 py-5 backdrop-blur md:flex" aria-label="Navegación">
         <Link to="/" className="mb-2 grid size-12 shrink-0 place-items-center rounded-2xl bg-accent font-display text-lg font-bold text-white shadow-[0_8px_30px_-8px_var(--color-accent)]" aria-label="Inicio">
@@ -60,7 +84,12 @@ export function Layout({ route, children }: { route: string; children: React.Rea
         ))}
       </nav>
 
-      <main className="mx-auto max-w-7xl px-4 pt-6 pb-[calc(6.5rem+env(safe-area-inset-bottom))] sm:px-6 md:px-8 md:pt-10 md:pb-12">
+      <main
+        className={cn(
+          "mx-auto max-w-7xl px-4 pb-[calc(6.5rem+env(safe-area-inset-bottom))] sm:px-6 md:px-8 md:pb-12",
+          bar ? "pt-2 md:pt-3" : "pt-6 md:pt-10",
+        )}
+      >
         {children}
       </main>
 

@@ -300,6 +300,9 @@ function SessionPane({ t, s, hot, onAction, busy, side }: { t: Sel; s: OcSession
   const [diff, setDiff] = useState<OcFile[] | null>(null);
   const [scope, setScope] = useState<"session" | "worktree">("session");
   const end = useRef<HTMLDivElement>(null);
+  // own scroll box: follow new messages only while the user is at the bottom of THIS pane
+  // (never scrollIntoView: at tablet width it scrolled the whole page)
+  const stick = useRef(true);
   const load = useCallback(async () => {
     try {
       setMsgs((await oc.session(t, s.id)).messages);
@@ -315,8 +318,9 @@ function SessionPane({ t, s, hot, onAction, busy, side }: { t: Sel; s: OcSession
     return () => clearInterval(i);
   }, [load, running, hot]);
   useEffect(() => {
-    end.current?.scrollIntoView({ block: "end" });
-  }, [msgs.length]);
+    const box = end.current;
+    if (box && stick.current) box.scrollTop = box.scrollHeight;
+  }, [msgs.length, diff]);
   const showDiff = async (sc: "session" | "worktree") => {
     setScope(sc);
     try {
@@ -378,7 +382,14 @@ function SessionPane({ t, s, hot, onAction, busy, side }: { t: Sel; s: OcSession
           ))}
         </div>
       ) : (
-        <div className="grid max-h-[55vh] grid-cols-1 gap-2 overflow-y-auto pr-1">
+        <div
+          ref={end}
+          onScroll={(e) => {
+            const b = e.currentTarget;
+            stick.current = b.scrollHeight - b.scrollTop - b.clientHeight < 40;
+          }}
+          className="grid max-h-[55vh] grid-cols-1 gap-2 overflow-y-auto overscroll-contain pr-1"
+        >
           {msgs.map((m) =>
             m.role === "idle" ? (
               <div key={m.id} className="text-center text-xs text-muted">
@@ -401,7 +412,6 @@ function SessionPane({ t, s, hot, onAction, busy, side }: { t: Sel; s: OcSession
             ),
           )}
           {running && <div className="text-sm text-accent-soft">OpenCode está trabajando…</div>}
-          <div ref={end} />
         </div>
       )}
       <form

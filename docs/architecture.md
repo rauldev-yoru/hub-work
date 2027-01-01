@@ -2,7 +2,7 @@
 
 Status: phase 3a steps S0–S7 and phase 3b (codex module, §8.2) implemented (see §8.1/§8.2
 implementation notes for where the code differs from the sketches); phase 4 is **designed** in §8.3
-with open decisions D9–D22 (§9.2); everything else is **design**. Line references point at the code as
+with decisions D9–D22 closed (§9.2); everything else is **design**. Line references point at the code as
 of commit `db61ae4`.
 
 **Contents:**
@@ -14,7 +14,7 @@ of commit `db61ae4`.
 6. Island / overview contributions
 7. Web sections contract
 8. Migration plan (phase 3a steps, 3b, phase 4 design §8.3), risks, rollbacks
-9. Decisions (3a/3b closed; phase 4 open)
+9. Decisions (3a/3b and phase 4 closed)
 
 Glossary:
 
@@ -761,7 +761,7 @@ gateway/dashboard restart). Implementation notes:
 
 ### 8.3 Phase 4 — design (web sections, Codex web module, island, quota alert)
 
-Status: **design, not implemented.** Decisions D9–D22 (§9.2) are open. Scope order (Raul): web
+Status: **design, not implemented.** Decisions D9–D22 (§9.2) are closed (all recommendations). Scope order (Raul): web
 first; the two capability gaps (per-turn sandbox network access, raw RPC / MCP reload) come after
 and only their plug-in points are noted here (§8.3.8). Line references: commit `7008388`.
 
@@ -985,7 +985,7 @@ v2 rule modes in the registry; opportunistic C6 (pizarra on the config snapshot)
 | D7 | Rust module contract | (a) trait + `const ModuleInfo`, (b) descriptor struct of fn pointers | **(a)**: per-module state without type maps; catalog stays static for `hw`. |
 | D8 | Legacy settings `island_only` / `island` | (a) keep forever as narrowing vetoes, (b) remove after 3b | **(a)**: zero cost, useful as local kill switches. |
 
-### 9.2 Phase 4 (open)
+### 9.2 Phase 4 (closed — Raul, 2027-01-01: all recommendations accepted)
 
 Mockups for the visual ones are rendered outside the repo (tablet 820×1180, landscape 1848×1180,
 desktop 1600×1000); the switcher options are one contact sheet labelled A/B/C.

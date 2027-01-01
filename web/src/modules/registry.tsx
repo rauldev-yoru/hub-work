@@ -45,6 +45,8 @@ export interface ModuleDef {
   compact?: boolean;
   /** one-line summary next to the section title on Home (first module that declares one) */
   summary?: ComponentType;
+  /** renders an `AttentionDot` on its section's switcher button while something waits */
+  attention?: ComponentType;
 }
 
 export const MODULES: ModuleDef[] = [

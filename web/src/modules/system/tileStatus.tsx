@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { Badge } from "../ui/badge";
-import { homelab, type Payload } from "./system/api";
+import { SectionSummary } from "../../shell/sections";
+import { Badge } from "../../ui/badge";
+import { homelab, type Payload } from "./api";
 
 // One shared poll for both homelab tiles so the home screen makes a single request.
 let cache: { at: number; p: Promise<Payload> } | null = null;
@@ -21,19 +22,6 @@ function useHomelab() {
   return { d, bad };
 }
 
-export function WorkStatus() {
-  const [a, setA] = useState<{ branch: string | null } | null | undefined>(undefined);
-  useEffect(() => {
-    fetch("/api/active").then((r) => (r.ok ? r.json() : null)).then(setA).catch(() => setA(null));
-  }, []);
-  if (a === undefined) return null;
-  return a?.branch ? (
-    <Badge tone="accent" dot className="max-w-[60%]"><span className="truncate font-mono">{a.branch.split("/").pop()}</span></Badge>
-  ) : (
-    <Badge>sin contexto</Badge>
-  );
-}
-
 export function SystemStatus() {
   const { d, bad } = useHomelab();
   if (bad) return <Badge tone="bad" dot>sin datos</Badge>;
@@ -51,4 +39,12 @@ export function ServicesStatus() {
   ) : (
     <Badge tone="ok" dot className="tabular-nums">{s.services_up} activos</Badge>
   );
+}
+
+/** Sistema section summary on Home: services up / with problems. */
+export function ServicesSummary() {
+  const { d } = useHomelab();
+  if (!d) return null;
+  const s = d.summary;
+  return <SectionSummary>{s.services_down ? `${s.services_down} servicios con problemas` : `${s.services_up} servicios activos`}</SectionSummary>;
 }

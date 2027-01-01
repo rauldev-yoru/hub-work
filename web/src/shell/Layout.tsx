@@ -1,7 +1,7 @@
 import { House } from "lucide-react";
 import { cn } from "../lib/cn";
 import { Link } from "../lib/router";
-import { LIVE } from "../modules/registry";
+import { COMPILED as LIVE } from "../modules/registry";
 import { ActivityIndicator } from "../modules/activity/ActivityIndicator";
 import { UnlockChip } from "../modules/unlock/Unlock";
 

@@ -1,6 +1,7 @@
 import { Activity } from "lucide-react";
 import { cn } from "../../lib/cn";
 import { Link } from "../../lib/router";
+import { SectionSummary } from "../../shell/sections";
 import { Badge } from "../../ui/badge";
 import { Progress } from "./ActivityBits";
 import { useActivity } from "./useActivity";
@@ -42,4 +43,12 @@ export function ActivityStatus() {
   ) : (
     <Badge>sin actividad</Badge>
   );
+}
+
+/** Trabajo section summary on Home: jobs running / queued. */
+export function ActivitySummary() {
+  const { data } = useActivity();
+  if (!data) return null;
+  const { n, q } = summary(data);
+  return <SectionSummary>{n + q ? `${n} en curso${q ? ` · ${q} en cola` : ""}` : "sin actividad"}</SectionSummary>;
 }

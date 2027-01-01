@@ -1,7 +1,11 @@
 import { cn } from "../lib/cn";
 import { Link } from "../lib/router";
 
-/** Launcher tile: large, whole-surface tap target; `soon` renders a disabled placeholder. */
+/**
+ * Launcher tile: large, whole-surface tap target; `soon` renders a disabled placeholder.
+ * `compact`: one-row placeholder (icon · text · pill) that stacks with its siblings in one
+ * grid cell (D11: Personal's "Próximamente" tiles).
+ */
 export function Tile(props: {
   to?: string;
   icon: React.ReactNode;
@@ -10,7 +14,35 @@ export function Tile(props: {
   hue: string;
   status?: React.ReactNode;
   soon?: boolean;
+  compact?: boolean;
 }) {
+  const soonPill = <span className="shrink-0 rounded-full border border-line px-2.5 py-1 text-[11px] font-medium text-muted">Próximamente</span>;
+  const iconBox = (cls: string) => (
+    <div
+      className={cn("grid shrink-0 place-items-center border border-white/10", cls)}
+      style={{ background: `color-mix(in oklab, ${props.hue} 22%, transparent)`, color: props.hue }}
+    >
+      {props.icon}
+    </div>
+  );
+  if (props.compact) {
+    return (
+      <div
+        className={cn(
+          "relative flex min-h-24 items-center gap-3.5 overflow-hidden rounded-[20px] border px-[18px] py-4",
+          props.soon ? "border-dashed border-line bg-surface/40 opacity-70" : "border-line bg-surface",
+        )}
+        aria-disabled={props.soon || undefined}
+      >
+        {iconBox("size-11 rounded-xl [&_svg]:size-[22px]")}
+        <div className="min-w-0 flex-1">
+          <div className="text-[17px] font-semibold tracking-tight">{props.title}</div>
+          <div className="mt-0.5 text-[13px] text-muted">{props.subtitle}</div>
+        </div>
+        {props.soon ? soonPill : props.status}
+      </div>
+    );
+  }
   const body = (
     <>
       <div
@@ -18,17 +50,8 @@ export function Tile(props: {
         style={{ background: props.hue }}
       />
       <div className="relative flex items-start justify-between gap-3">
-        <div
-          className="grid size-14 place-items-center rounded-2xl border border-white/10 [&_svg]:size-7"
-          style={{ background: `color-mix(in oklab, ${props.hue} 22%, transparent)`, color: props.hue }}
-        >
-          {props.icon}
-        </div>
-        {props.soon ? (
-          <span className="rounded-full border border-line px-2.5 py-1 text-[11px] font-medium text-muted">Próximamente</span>
-        ) : (
-          props.status
-        )}
+        {iconBox("size-14 rounded-2xl [&_svg]:size-7")}
+        {props.soon ? soonPill : props.status}
       </div>
       <div className="relative mt-auto pt-6">
         <div className="text-xl font-semibold tracking-tight">{props.title}</div>

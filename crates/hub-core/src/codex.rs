@@ -1447,6 +1447,16 @@ pub fn list_row(th: &Value, live: Option<&ThreadLive>, pending: usize) -> Value 
         th.get("model").cloned().unwrap_or(Value::Null),
     );
     m.insert(
+        "effort".into(),
+        th.get("reasoningEffort").cloned().unwrap_or(Value::Null),
+    );
+    // client that started the thread (`clientInfo.name`: "hub_work" for the
+    // hub, "Codex Desktop" for the app): the web's "Del hub" filter
+    m.insert(
+        "originator".into(),
+        json!(s(th, "originator").map(|o| clip(&o, 80))),
+    );
+    m.insert(
         "created_at".into(),
         th.get("createdAt").cloned().unwrap_or(Value::Null),
     );
@@ -1950,10 +1960,13 @@ mod tests {
             &json!({"id":"t1","status":{"type":"active","activeFlags":["waitingOnApproval"]}}),
         );
         let row = list_row(
-            &json!({"id":"t1","name":"x","preview":"p","cwd":"C:\\p","status":{"type":"notLoaded"},"createdAt":1,"updatedAt":2}),
+            &json!({"id":"t1","name":"x","preview":"p","cwd":"C:\\p","status":{"type":"notLoaded"},"createdAt":1,"updatedAt":2,
+                "originator":"hub_work","reasoningEffort":"low","model":"m"}),
             l.threads.get("t1"),
             1,
         );
+        assert_eq!(row["originator"], "hub_work");
+        assert_eq!(row["effort"], "low");
         assert_eq!(row["status"], "active");
         assert_eq!(row["active_flags"][0], "waitingOnApproval");
         assert_eq!(row["pending_approvals"], 1);

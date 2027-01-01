@@ -335,9 +335,10 @@ export function useCodexLive(): CodexLive {
   const retry = useCallback(async () => {
     try {
       setStatus(await cx.connect());
-    } finally {
-      await resync();
+    } catch {
+      /* the resync below reports the state (hub down / still offline) */
     }
+    await resync();
   }, [resync]);
 
   const onEvent = useCallback((f: (e: LiveEvent) => void) => {

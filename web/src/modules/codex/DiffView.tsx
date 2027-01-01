@@ -36,7 +36,7 @@ export function DiffView({ diff, loading }: { diff: CxDiff | null; loading: bool
                 </span>
                 {f.redacted && <Lock className="size-4 shrink-0 text-muted" aria-label="archivo de secretos" />}
                 <span className="shrink-0 font-mono text-[13px] text-ok tabular-nums">+{f.additions}</span>
-                <span className="shrink-0 font-mono text-[13px] text-bad tabular-nums">−{f.deletions}</span>
+                {f.deletions > 0 && <span className="shrink-0 font-mono text-[13px] text-bad tabular-nums">−{f.deletions}</span>}
                 <ChevronRight className={cn("size-4 shrink-0 text-muted transition-transform", on && "rotate-90")} />
               </button>
               {on && f.patch != null && <Patch text={f.patch} className="max-h-96 border-t border-line" />}

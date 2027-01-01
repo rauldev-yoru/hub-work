@@ -1037,7 +1037,9 @@ through unchanged (goldens untouched).
 Deviations from the mockups: the quota card has no "Avisos: 75 % · 90 % → Discord" line (that is
 step 4.7); the thread header shows alias · model · effort but not the sandbox (the app-server keeps
 the sandbox per turn, thread rows don't carry it); user bubbles say "Tú" (the history doesn't say
-which client sent a prompt); agent text is plain pre-wrap with `code` spans (no markdown rendering);
+which client sent a prompt); agent text (Codex and OpenCode) renders as Markdown through the shared
+`web/src/ui/Markdown.tsx` (react-markdown + remark-gfm, no raw HTML, images shown as links, code
+blocks and tables scroll inside their box; lazy shared chunk, main chunk unchanged);
 the new-thread sheet is a centered dialog from 640 px (the shared `Sheet`), a bottom sheet below.
 
 Verification harness (outside the repo): a Node fake hub serves `web/dist`, a stateful fake of

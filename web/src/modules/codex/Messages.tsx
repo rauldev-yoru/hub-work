@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Brain, ChevronRight, FilePen, ListTodo, Loader2, Plug, SquareTerminal, Wrench } from "lucide-react";
 import { cn } from "../../lib/cn";
+import { Markdown } from "../../ui/Markdown";
 import type { CxMsg } from "./api";
 import { baseName, dur } from "./util";
 
@@ -60,11 +61,9 @@ function Item({ m }: { m: CxMsg }) {
     case "agent": {
       const x = m as Extract<CxMsg, { type: "agent" }>;
       return (
-        <div className="mr-auto max-w-[92%] rounded-2xl rounded-bl-md bg-surface-2 px-3.5 py-2.5 text-[15px]">
+        <div className="mr-auto max-w-[92%] min-w-0 rounded-2xl rounded-bl-md bg-surface-2 px-3.5 py-2.5 text-[15px]">
           <div className="mb-0.5 text-xs text-muted">Codex</div>
-          <div className="break-words whitespace-pre-wrap">
-            <Rich text={x.text} />
-          </div>
+          <Markdown text={x.text} />
         </div>
       );
     }
@@ -274,12 +273,11 @@ export function Messages({
           </div>
         ))}
         {stream != null && (
-          <div className="mr-auto max-w-[92%] rounded-2xl rounded-bl-md bg-surface-2 px-3.5 py-2.5 text-[15px]" data-stream>
+          <div className="relative mr-auto max-w-[92%] min-w-0 rounded-2xl rounded-bl-md bg-surface-2 px-3.5 py-2.5 text-[15px]" data-stream>
             <div className="mb-0.5 text-xs text-muted">Codex</div>
-            <div className="break-words whitespace-pre-wrap">
-              <Rich text={stream} />
-              <span className="ml-0.5 inline-block h-4 w-2 animate-pulse rounded-sm bg-accent-soft align-[-2px]" />
-            </div>
+            <Markdown text={stream} />
+            {/* caret out of the flow (next to the label): nothing reflows when the stream ends */}
+            <span className="absolute top-3.5 right-3 h-2 w-3 animate-pulse rounded-sm bg-accent-soft" aria-hidden />
           </div>
         )}
       </div>

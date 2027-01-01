@@ -5,6 +5,7 @@ import { cn, errText } from "../../lib/cn";
 import { Badge } from "../../ui/badge";
 import { Button } from "../../ui/button";
 import { Card, Empty } from "../../ui/card";
+import { Markdown } from "../../ui/Markdown";
 import { useToast } from "../../ui/toast";
 import { ErrorBox, PageHeader } from "../../shell/Page";
 import { oc, type Decision, type OcFile, type OcMsg, type OcPerm, type OcSession, type OcStatus, type Sel } from "./api";
@@ -388,7 +389,7 @@ function SessionPane({ t, s, hot, onAction, busy, side }: { t: Sel; s: OcSession
             const b = e.currentTarget;
             stick.current = b.scrollHeight - b.scrollTop - b.clientHeight < 40;
           }}
-          className="grid max-h-[55vh] grid-cols-1 gap-2 overflow-y-auto overscroll-contain pr-1"
+          className="grid max-h-[55vh] grid-cols-[minmax(0,1fr)] gap-2 overflow-y-auto overscroll-contain pr-1"
         >
           {msgs.map((m) =>
             m.role === "idle" ? (
@@ -396,9 +397,9 @@ function SessionPane({ t, s, hot, onAction, busy, side }: { t: Sel; s: OcSession
                 — {m.outcome ?? "listo"} —
               </div>
             ) : (
-              <div key={m.id} className={cn("rounded-xl px-3 py-2 text-sm", m.role === "user" ? "ml-8 bg-accent/12" : "mr-8 bg-surface-2")}>
+              <div key={m.id} className={cn("min-w-0 rounded-xl px-3 py-2 text-sm", m.role === "user" ? "ml-8 bg-accent/12" : "mr-8 bg-surface-2")}>
                 <div className="mb-0.5 text-xs text-muted">{m.role === "user" ? "Tú / Hermes" : `OpenCode${m.agent ? ` · ${m.agent}` : ""}`}</div>
-                {m.text && <div className="break-words whitespace-pre-wrap">{m.text}</div>}
+                {m.text && (m.role === "user" ? <div className="break-words whitespace-pre-wrap">{m.text}</div> : <Markdown text={m.text} />)}
                 {m.tools.length > 0 && (
                   <div className="mt-1 flex flex-wrap gap-1">
                     {m.tools.map((x, i) => (
